@@ -5,7 +5,7 @@ import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndP
 import { auth } from './firebase';
 import {
   SafeAreaView, View, Text, TextInput, Pressable, FlatList, Share,
-  ActivityIndicator, Alert, StyleSheet, ScrollView
+  ActivityIndicator, Alert, StyleSheet, ScrollView, Linking
 } from 'react-native';
 
 const API = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000';
@@ -34,10 +34,14 @@ type ExpenseSummary = {
   expenses: { expense_id: string; description: string; amount_cents: number; paid_by: string; share_count: number; your_share_cents: number }[];
   balances: { user_id: string; display_name: string; amount_cents: number }[];
 };
+type TripPreference = { user_id: string; display_name: string; travel_group: string; pace: string; interests: string[]; food_preferences: string | null; budget: string };
+type PlaceSuggestion = { place_id: string; name: string; address: string; type: string; rating: number | null; maps_url: string | null };
+type SuggestionsResult = { ready: boolean; reason?: string; yes_votes?: number; required_yes?: number; votes_received?: number; member_count: number; preferences_received?: number; places: PlaceSuggestion[] };
+type TripPoll = { poll_id: string; question: string; category: string; display_name: string; my_option_id: string | null; options: { option_id: string; label: string; vote_count: number }[] };
 
 export default function App() {
   const [screen, setScreen] = useState<'home'|'create'|'trip'|'invite'>('home');
-  const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'chat'|'plans'|'expenses'|'memories'>('overview');
+  const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'suggestions'|'chat'|'plans'|'expenses'|'memories'>('overview');
   const [userId, setUserId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState('RoadSync User');
   const [email, setEmail] = useState('');
@@ -66,6 +70,17 @@ export default function App() {
   const [expenseSummary, setExpenseSummary] = useState<ExpenseSummary | null>(null);
   const [expenseDescription, setExpenseDescription] = useState('');
   const [expenseAmount, setExpenseAmount] = useState('');
+  const [tripPreferences, setTripPreferences] = useState<TripPreference[]>([]);
+  const [travelGroup, setTravelGroup] = useState('friends');
+  const [travelPace, setTravelPace] = useState('balanced');
+  const [interests, setInterests] = useState<string[]>([]);
+  const [foodPreferences, setFoodPreferences] = useState('');
+  const [travelBudget, setTravelBudget] = useState('flexible');
+  const [suggestions, setSuggestions] = useState<SuggestionsResult | null>(null);
+  const [polls, setPolls] = useState<TripPoll[]>([]);
+  const [pollQuestion, setPollQuestion] = useState('Which cuisine should we choose?');
+  const [pollOptions, setPollOptions] = useState('Mexican, Indian, Italian');
+  const [pollCategory, setPollCategory] = useState('cuisine');
   const [currentLocation, setCurrentLocation] = useState<Location.LocationObjectCoords | null>(null);
   const [isSharingLocation, setIsSharingLocation] = useState(false);
   const locationSubscription = useRef<Location.LocationSubscription | null>(null);
@@ -344,6 +359,75 @@ export default function App() {
     } catch (error: any) { Alert.alert('Could not add expense', error.message); }
   }
 
+  async function loadTripPreferences() {
+    if (!selectedTrip) return;
+    try {
+      const savedPreferences = await request(`/v1/trips/${selectedTrip.trip_id}/preferences`);
+      setTripPreferences(savedPreferences);
+      const mine = savedPreferences.find((preference: TripPreference) => preference.user_id === userId);
+      if (mine) {
+        setTravelGroup(mine.travel_group);
+        setTravelPace(mine.pace);
+        setInterests(mine.interests);
+        setFoodPreferences(mine.food_preferences || '');
+        setTravelBudget(mine.budget);
+      }
+    } catch (error: any) { Alert.alert('Could not load preferences', error.message); }
+  }
+
+  function toggleInterest(interest: string) {
+    setInterests((current) => current.includes(interest) ? current.filter((item) => item !== interest) : [...current, interest]);
+  }
+
+  async function saveTripPreferences() {
+    if (!selectedTrip) return;
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/preferences`, 'PUT', {
+        travel_group: travelGroup,
+        pace: travelPace,
+        interests,
+        food_preferences: foodPreferences.trim() || null,
+        budget: travelBudget,
+      });
+      await loadTripPreferences();
+      Alert.alert('Preferences saved', 'Your answers will help shape group suggestions.');
+    } catch (error: any) { Alert.alert('Could not save preferences', error.message); }
+  }
+
+  async function loadSuggestions(proposalId?: string) {
+    if (!selectedTrip) return;
+    try {
+      const suffix = proposalId ? `?proposal_id=${proposalId}` : '';
+      setSuggestions(await request(`/v1/trips/${selectedTrip.trip_id}/suggestions${suffix}`));
+    } catch (error: any) { Alert.alert('Could not load suggestions', error.message); }
+  }
+
+  async function loadPolls() {
+    if (!selectedTrip) return;
+    try { setPolls(await request(`/v1/trips/${selectedTrip.trip_id}/polls`)); }
+    catch (error: any) { Alert.alert('Could not load polls', error.message); }
+  }
+
+  async function createPoll() {
+    if (!selectedTrip || !pollQuestion.trim()) return;
+    const options = pollOptions.split(',').map((option) => option.trim()).filter(Boolean);
+    if (options.length < 2) {
+      Alert.alert('Add choices', 'Enter at least two choices separated by commas.');
+      return;
+    }
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/polls`, 'POST', { question: pollQuestion.trim(), category: pollCategory, options });
+      await loadPolls();
+    } catch (error: any) { Alert.alert('Could not create poll', error.message); }
+  }
+
+  async function respondToPoll(poll: TripPoll, optionId: string) {
+    try {
+      await request(`/v1/polls/${poll.poll_id}/response`, 'PUT', { option_id: optionId });
+      await loadPolls();
+    } catch (error: any) { Alert.alert('Could not save poll response', error.message); }
+  }
+
   async function getCurrentLocation() {
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
@@ -611,6 +695,61 @@ export default function App() {
               <VoteButton label={`No ${proposal.no_count}`} active={proposal.my_vote === 'no'} onPress={() => voteOnStop(proposal, 'no')} />
             </View>
           </View>)}
+          <Text style={styles.sectionTitle}>Group polls</Text>
+          <Text style={styles.note}>Let everyone choose a cuisine, restaurant, attraction, or any other option.</Text>
+          <TextInput style={styles.input} value={pollQuestion} onChangeText={setPollQuestion} placeholder="Example: Where should we stop for lunch?" />
+          <TextInput style={styles.input} value={pollOptions} onChangeText={setPollOptions} placeholder="Choices separated by commas" />
+          <View style={styles.categoryRow}>
+            <CategoryButton label="Food" active={pollCategory === 'food'} onPress={() => setPollCategory('food')} />
+            <CategoryButton label="Cuisine" active={pollCategory === 'cuisine'} onPress={() => setPollCategory('cuisine')} />
+            <CategoryButton label="Places" active={pollCategory === 'places'} onPress={() => setPollCategory('places')} />
+          </View>
+          <PrimaryButton title="Create poll" onPress={createPoll} />
+          {polls.length === 0 && <Text style={styles.note}>No polls yet. Create one for the group.</Text>}
+          {polls.map((poll) => <View key={poll.poll_id} style={styles.proposal}>
+            <Text style={styles.vehicleName}>{poll.question}</Text>
+            <Text style={styles.note}>{poll.category} · started by {poll.display_name}</Text>
+            <View style={styles.voteRow}>{poll.options.map((option) => <VoteButton key={option.option_id} label={`${option.label} (${option.vote_count})`} active={poll.my_option_id === option.option_id} onPress={() => respondToPoll(poll, option.option_id)} />)}</View>
+          </View>)}
+        </ScrollView>}
+        {activeTripTab === 'suggestions' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
+          <Text style={styles.heading}>Suggestions</Text>
+          <Text style={styles.note}>Tell the group what you enjoy. RoadSync combines everyone’s answers before recommending nearby places.</Text>
+          <Text style={styles.label}>Who are you travelling with?</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
+            <AssigneeButton label="Solo" active={travelGroup === 'solo'} onPress={() => setTravelGroup('solo')} />
+            <AssigneeButton label="Couple" active={travelGroup === 'couple'} onPress={() => setTravelGroup('couple')} />
+            <AssigneeButton label="Family" active={travelGroup === 'family'} onPress={() => setTravelGroup('family')} />
+            <AssigneeButton label="Friends" active={travelGroup === 'friends'} onPress={() => setTravelGroup('friends')} />
+          </ScrollView>
+          <Text style={styles.label}>Travel pace</Text>
+          <View style={styles.categoryRow}>
+            <CategoryButton label="Relaxed" active={travelPace === 'relaxed'} onPress={() => setTravelPace('relaxed')} />
+            <CategoryButton label="Balanced" active={travelPace === 'balanced'} onPress={() => setTravelPace('balanced')} />
+            <CategoryButton label="Active" active={travelPace === 'active'} onPress={() => setTravelPace('active')} />
+          </View>
+          <Text style={styles.label}>Things you like to do</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
+            {['Food', 'Nature', 'History', 'Shopping', 'Adventure', 'Nightlife'].map((interest) => <AssigneeButton key={interest} label={interest} active={interests.includes(interest.toLowerCase())} onPress={() => toggleInterest(interest.toLowerCase())} />)}
+          </ScrollView>
+          <TextInput style={styles.input} value={foodPreferences} onChangeText={setFoodPreferences} placeholder="Food preferences, e.g. vegetarian, tacos" />
+          <Text style={styles.label}>Budget</Text>
+          <View style={styles.categoryRow}>
+            <CategoryButton label="Low" active={travelBudget === 'low'} onPress={() => setTravelBudget('low')} />
+            <CategoryButton label="Moderate" active={travelBudget === 'moderate'} onPress={() => setTravelBudget('moderate')} />
+            <CategoryButton label="Flexible" active={travelBudget === 'flexible'} onPress={() => setTravelBudget('flexible')} />
+          </View>
+          <PrimaryButton title="Save my preferences" onPress={saveTripPreferences} />
+          <Text style={styles.sectionTitle}>Group profile</Text>
+          {tripPreferences.length === 0 && <Text style={styles.note}>No one has completed preferences yet.</Text>}
+          {tripPreferences.map((preference) => <Text key={preference.user_id} style={styles.member}>• {preference.display_name}: {preference.interests.length ? preference.interests.join(', ') : 'Open to ideas'}</Text>)}
+          <Text style={styles.sectionTitle}>Nearby recommendations</Text>
+          <Text style={styles.note}>Stop ideas unlock recommendations after all members vote, or when Yes reaches 60% of the trip.</Text>
+          <PrimaryButton title="Explore destination area" onPress={() => loadSuggestions()} />
+          {stopProposals.map((proposal) => <Pressable key={proposal.proposal_id} style={styles.proposal} onPress={() => loadSuggestions(proposal.proposal_id)}><Text style={styles.vehicleName}>{proposal.title}</Text><Text style={styles.note}>Check group consensus and nearby recommendations</Text></Pressable>)}
+          {suggestions && !suggestions.ready && <Text style={styles.note}>{suggestions.reason}: {suggestions.yes_votes}/{suggestions.required_yes} Yes votes, {suggestions.votes_received}/{suggestions.member_count} members voted.</Text>}
+          {suggestions?.ready && <Text style={styles.note}>{suggestions.preferences_received}/{suggestions.member_count} members shared preferences.</Text>}
+          {suggestions?.places.map((place) => <Pressable key={place.place_id} style={styles.proposal} onPress={() => place.maps_url && Linking.openURL(place.maps_url)}><Text style={styles.vehicleName}>{place.name}{place.rating ? ` · ★ ${place.rating}` : ''}</Text><Text style={styles.note}>{place.type?.replaceAll('_', ' ')}{place.address ? ` · ${place.address}` : ''}</Text></Pressable>)}
         </ScrollView>}
         {activeTripTab === 'plans' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <Text style={styles.heading}>Plans</Text>
@@ -656,7 +795,8 @@ export default function App() {
         <View style={styles.bottomNavigation}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabBar}>
             <TripTab label="Overview" active={activeTripTab === 'overview'} onPress={() => setActiveTripTab('overview')} />
-            <TripTab label="Stops" active={activeTripTab === 'stops'} onPress={() => { setActiveTripTab('stops'); loadStopProposals(); }} />
+            <TripTab label="Stops" active={activeTripTab === 'stops'} onPress={() => { setActiveTripTab('stops'); loadStopProposals(); loadPolls(); }} />
+            <TripTab label="Ideas" active={activeTripTab === 'suggestions'} onPress={() => { setActiveTripTab('suggestions'); loadTripPreferences(); loadStopProposals(); }} />
             <TripTab label="Chat" active={activeTripTab === 'chat'} onPress={() => { setActiveTripTab('chat'); loadMessages(); }} />
             <TripTab label="Plans" active={activeTripTab === 'plans'} onPress={() => { setActiveTripTab('plans'); loadPlans(); }} />
             <TripTab label="Expenses" active={activeTripTab === 'expenses'} onPress={() => { setActiveTripTab('expenses'); loadExpenses(); }} />
@@ -786,7 +926,7 @@ const styles = StyleSheet.create({
   packingItem: {flexDirection: 'row', alignItems: 'center', padding: 13, borderRadius: 12, backgroundColor: '#F4F7FB', gap: 10},
   checkmark: {fontSize: 22, color: '#1769AA'},
   packedText: {textDecorationLine: 'line-through', color: '#718096'},
-  voteRow: {flexDirection: 'row', gap: 8},
+  voteRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   voteButton: {paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9, backgroundColor: '#E7EEF6'},
   voteButtonActive: {backgroundColor: '#1769AA'},
   voteText: {fontWeight: '700', color: '#4A5B70'},

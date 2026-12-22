@@ -1,14 +1,16 @@
 import secrets
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
+import httpx
 from fastapi import FastAPI, Depends, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
 from app.database import get_db
-from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripStatus
-from app.schemas import DevUserCreate, UserOut, UserUpdate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate
+from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
+from app.schemas import DevUserCreate, UserOut, UserUpdate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate, TripPreferenceUpsert, PollCreate, PollResponseCreate
 from app.deps import current_user_id, require_member
 from app.config import settings
 from app.firebase_auth import verify_id_token
@@ -207,6 +209,66 @@ def vote_on_stop_proposal(proposal_id: UUID, payload: StopVoteCreate, user_id: U
     db.commit()
     return {"proposal_id": str(proposal_id), "vote": payload.vote}
 
+def poll_out(poll, creator, options, responses, user_id):
+    return {
+        "poll_id": str(poll.id),
+        "question": poll.question,
+        "category": poll.category,
+        "display_name": creator.display_name,
+        "my_option_id": next((str(response.option_id) for response in responses if response.user_id == user_id), None),
+        "options": [{
+            "option_id": str(option.id),
+            "label": option.label,
+            "vote_count": sum(response.option_id == option.id for response in responses),
+        } for option in options],
+    }
+
+@app.get("/v1/trips/{trip_id}/polls")
+def list_trip_polls(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    rows = db.execute(
+        select(TripPoll, User).join(User, User.id == TripPoll.creator_id)
+        .where(TripPoll.trip_id == trip_id).order_by(TripPoll.created_at.desc())
+    ).all()
+    polls = []
+    for poll, creator in rows:
+        options = db.execute(select(TripPollOption).where(TripPollOption.poll_id == poll.id).order_by(TripPollOption.position)).scalars().all()
+        responses = db.execute(select(TripPollResponse).where(TripPollResponse.poll_id == poll.id)).scalars().all()
+        polls.append(poll_out(poll, creator, options, responses, user_id))
+    return polls
+
+@app.post("/v1/trips/{trip_id}/polls")
+def create_trip_poll(trip_id: UUID, payload: PollCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    question = payload.question.strip()
+    options = [option.strip() for option in payload.options if option.strip()]
+    if not question or len(options) < 2 or any(len(option) > 100 for option in options) or len(set(option.casefold() for option in options)) != len(options):
+        raise HTTPException(422, "Provide at least two different poll options")
+    poll = TripPoll(trip_id=trip_id, creator_id=user_id, question=question, category=payload.category)
+    db.add(poll)
+    db.flush()
+    for position, option in enumerate(options):
+        db.add(TripPollOption(poll_id=poll.id, label=option, position=position))
+    db.commit()
+    return {"poll_id": str(poll.id), "question": poll.question}
+
+@app.put("/v1/polls/{poll_id}/response")
+def respond_to_poll(poll_id: UUID, payload: PollResponseCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    poll = db.get(TripPoll, poll_id)
+    if not poll:
+        raise HTTPException(404, "Poll not found")
+    require_member(db, poll.trip_id, user_id)
+    option = db.get(TripPollOption, payload.option_id)
+    if not option or option.poll_id != poll_id:
+        raise HTTPException(422, "Option does not belong to this poll")
+    response = db.get(TripPollResponse, (poll_id, user_id))
+    if response:
+        response.option_id = option.id
+    else:
+        db.add(TripPollResponse(poll_id=poll_id, user_id=user_id, option_id=option.id))
+    db.commit()
+    return {"poll_id": str(poll_id), "option_id": str(option.id)}
+
 @app.get("/v1/trips/{trip_id}/plans")
 def list_trip_plans(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
@@ -293,6 +355,138 @@ def create_expense(trip_id: UUID, payload: ExpenseCreate, user_id: UUID = Depend
         db.add(ExpenseShare(expense_id=expense.id, user_id=member_id, amount_cents=base_share + (1 if index < remainder else 0)))
     db.commit()
     return {"expense_id": str(expense.id), "description": expense.description}
+
+def preference_out(preference, user):
+    return {
+        "user_id": str(preference.user_id),
+        "display_name": user.display_name,
+        "travel_group": preference.travel_group,
+        "pace": preference.pace,
+        "interests": preference.interests,
+        "food_preferences": preference.food_preferences,
+        "budget": preference.budget,
+    }
+
+@app.get("/v1/trips/{trip_id}/preferences")
+def list_trip_preferences(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    return [preference_out(preference, user) for preference, user in db.execute(
+        select(TripPreference, User).join(User, User.id == TripPreference.user_id)
+        .where(TripPreference.trip_id == trip_id)
+    ).all()]
+
+@app.put("/v1/trips/{trip_id}/preferences")
+def upsert_trip_preference(trip_id: UUID, payload: TripPreferenceUpsert, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    preference = db.get(TripPreference, (trip_id, user_id))
+    values = payload.model_dump()
+    if preference:
+        for key, value in values.items():
+            setattr(preference, key, value)
+    else:
+        preference = TripPreference(trip_id=trip_id, user_id=user_id, **values)
+        db.add(preference)
+    db.commit()
+    user = db.get(User, user_id)
+    return preference_out(preference, user)
+
+def place_types_for(preferences, category):
+    if category == "food":
+        return ["restaurant", "cafe", "bakery"]
+    interests = {interest.lower() for preference in preferences for interest in preference.interests}
+    types = []
+    if "nature" in interests:
+        types.append("park")
+    if "history" in interests:
+        types.append("museum")
+    if "shopping" in interests:
+        types.append("shopping_mall")
+    if "adventure" in interests:
+        types.append("amusement_park")
+    if "nightlife" in interests:
+        types.append("night_club")
+    return types or ["tourist_attraction", "park", "museum"]
+
+@app.get("/v1/trips/{trip_id}/suggestions")
+def get_trip_suggestions(trip_id: UUID, proposal_id: UUID | None = None, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    member_count = db.execute(select(TripMember.user_id).where(TripMember.trip_id == trip_id)).scalars().all()
+    preferences = db.execute(select(TripPreference).where(TripPreference.trip_id == trip_id)).scalars().all()
+    proposal = None
+    if proposal_id:
+        proposal = db.get(StopProposal, proposal_id)
+        if not proposal or proposal.trip_id != trip_id:
+            raise HTTPException(404, "Stop proposal not found")
+        votes = db.execute(select(StopVote).where(StopVote.proposal_id == proposal_id)).scalars().all()
+        yes_votes = sum(vote.vote == "yes" for vote in votes)
+        all_voted = len(votes) >= len(member_count)
+        required_yes = math.ceil(len(member_count) * 0.6)
+        if not all_voted and yes_votes < required_yes:
+            return {
+                "ready": False,
+                "reason": "Waiting for group consensus",
+                "yes_votes": yes_votes,
+                "required_yes": required_yes,
+                "votes_received": len(votes),
+                "member_count": len(member_count),
+                "places": [],
+            }
+    if not settings.google_maps_api_key:
+        raise HTTPException(503, "Place suggestions are not configured")
+    trip = db.get(Trip, trip_id)
+    locations = db.execute(
+        select(VehicleLocation).join(Vehicle, Vehicle.id == VehicleLocation.vehicle_id).where(Vehicle.trip_id == trip_id)
+    ).scalars().all()
+    latitude = sum(location.latitude for location in locations) / len(locations) if locations else trip.destination_lat
+    longitude = sum(location.longitude for location in locations) / len(locations) if locations else trip.destination_lng
+    category = proposal.category if proposal else "activity"
+    food_preferences = [preference.food_preferences for preference in preferences if preference.food_preferences]
+    if category == "food" and food_preferences:
+        endpoint = "https://places.googleapis.com/v1/places:searchText"
+        payload = {
+            "textQuery": f"{' '.join(food_preferences[:3])} restaurants",
+            "maxResultCount": 10,
+            "locationBias": {"circle": {"center": {"latitude": latitude, "longitude": longitude}, "radius": 15000}},
+        }
+    else:
+        endpoint = "https://places.googleapis.com/v1/places:searchNearby"
+        payload = {
+            "includedTypes": place_types_for(preferences, category),
+            "maxResultCount": 10,
+            "rankPreference": "POPULARITY",
+            "locationRestriction": {"circle": {"center": {"latitude": latitude, "longitude": longitude}, "radius": 15000}},
+        }
+    try:
+        response = httpx.post(
+            endpoint,
+            json=payload,
+            headers={
+                "X-Goog-Api-Key": settings.google_maps_api_key,
+                "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location,places.primaryType,places.rating,places.googleMapsUri",
+            },
+            timeout=10,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError:
+        logger.exception("Google Places search failed")
+        raise HTTPException(502, "Could not load nearby suggestions")
+    places = [{
+        "place_id": place.get("id"),
+        "name": place.get("displayName", {}).get("text"),
+        "address": place.get("formattedAddress"),
+        "type": place.get("primaryType"),
+        "rating": place.get("rating"),
+        "maps_url": place.get("googleMapsUri"),
+        "latitude": place.get("location", {}).get("latitude"),
+        "longitude": place.get("location", {}).get("longitude"),
+    } for place in response.json().get("places", [])]
+    return {
+        "ready": True,
+        "center": {"latitude": latitude, "longitude": longitude},
+        "preferences_received": len(preferences),
+        "member_count": len(member_count),
+        "places": places,
+    }
 
 @app.post("/v1/trips/{trip_id}/invitations", response_model=InvitationOut)
 def create_invitation(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):

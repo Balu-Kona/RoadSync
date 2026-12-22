@@ -94,3 +94,18 @@ class PackingItemUpdate(BaseModel):
 class ExpenseCreate(BaseModel):
     description: str = Field(min_length=1, max_length=160)
     amount_cents: int = Field(gt=0, le=10_000_000)
+
+class TripPreferenceUpsert(BaseModel):
+    travel_group: str = Field(default="friends", min_length=1, max_length=30)
+    pace: str = Field(default="balanced", min_length=1, max_length=30)
+    interests: list[str] = Field(default_factory=list, max_length=10)
+    food_preferences: str | None = Field(default=None, max_length=300)
+    budget: str = Field(default="flexible", min_length=1, max_length=30)
+
+class PollCreate(BaseModel):
+    question: str = Field(min_length=1, max_length=180)
+    category: str = Field(default="other", min_length=1, max_length=30)
+    options: list[str] = Field(min_length=2, max_length=6)
+
+class PollResponseCreate(BaseModel):
+    option_id: UUID

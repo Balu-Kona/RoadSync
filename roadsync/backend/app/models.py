@@ -1,7 +1,7 @@
 import enum
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, DateTime, ForeignKey, Enum, Integer, Boolean, UniqueConstraint
+from sqlalchemy import String, DateTime, ForeignKey, Enum, Integer, Boolean, UniqueConstraint, JSON
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
@@ -138,3 +138,36 @@ class ExpenseShare(Base):
     expense_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("trip_expenses.id"), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), primary_key=True)
     amount_cents: Mapped[int] = mapped_column(Integer)
+
+class TripPreference(Base):
+    __tablename__ = "trip_preferences"
+    trip_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("trips.id"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), primary_key=True)
+    travel_group: Mapped[str] = mapped_column(String(30), default="friends")
+    pace: Mapped[str] = mapped_column(String(30), default="balanced")
+    interests: Mapped[list[str]] = mapped_column(JSON, default=list)
+    food_preferences: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    budget: Mapped[str] = mapped_column(String(30), default="flexible")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+class TripPoll(Base):
+    __tablename__ = "trip_polls"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    trip_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("trips.id"))
+    creator_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    question: Mapped[str] = mapped_column(String(180))
+    category: Mapped[str] = mapped_column(String(30), default="other")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+class TripPollOption(Base):
+    __tablename__ = "trip_poll_options"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    poll_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("trip_polls.id"))
+    label: Mapped[str] = mapped_column(String(100))
+    position: Mapped[int] = mapped_column(Integer)
+
+class TripPollResponse(Base):
+    __tablename__ = "trip_poll_responses"
+    poll_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("trip_polls.id"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), primary_key=True)
+    option_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("trip_poll_options.id"))
