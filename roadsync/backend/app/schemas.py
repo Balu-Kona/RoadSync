@@ -11,6 +11,9 @@ class UserOut(BaseModel):
     display_name: str
     email: str | None
 
+class UserUpdate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=100)
+
 class DestinationIn(BaseModel):
     name: str
     latitude: float = Field(ge=-90, le=90)

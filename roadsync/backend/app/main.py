@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
 from app.database import get_db
 from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripStatus
-from app.schemas import DevUserCreate, UserOut, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate
+from app.schemas import DevUserCreate, UserOut, UserUpdate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate
 from app.deps import current_user_id, require_member
 from app.config import settings
 from app.firebase_auth import verify_id_token
@@ -52,6 +52,17 @@ def firebase_bootstrap(payload: DevUserCreate, authorization: str | None = Heade
         db.add(user)
         db.commit()
         db.refresh(user)
+    return {"user_id": user.id, "display_name": user.display_name, "email": user.email}
+
+@app.patch("/v1/users/me", response_model=UserOut)
+def update_current_user(payload: UserUpdate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    display_name = payload.display_name.strip()
+    if not display_name:
+        raise HTTPException(422, "Display name cannot be blank")
+    user.display_name = display_name
+    db.commit()
+    db.refresh(user)
     return {"user_id": user.id, "display_name": user.display_name, "email": user.email}
 
 @app.post("/v1/trips", response_model=TripOut)

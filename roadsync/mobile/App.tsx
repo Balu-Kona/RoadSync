@@ -62,6 +62,7 @@ export default function App() {
   const [planDetails, setPlanDetails] = useState('');
   const [packingItems, setPackingItems] = useState<PackingItem[]>([]);
   const [packingTitle, setPackingTitle] = useState('');
+  const [packingAssigneeId, setPackingAssigneeId] = useState('');
   const [expenseSummary, setExpenseSummary] = useState<ExpenseSummary | null>(null);
   const [expenseDescription, setExpenseDescription] = useState('');
   const [expenseAmount, setExpenseAmount] = useState('');
@@ -108,6 +109,23 @@ export default function App() {
     const user = await response.json();
     if (!response.ok) throw new Error(user.detail || 'Sign-in failed');
     setUserId(user.user_id);
+    setDisplayName(user.display_name);
+  }
+
+  async function updateDisplayName() {
+    if (!displayName.trim()) {
+      Alert.alert('Enter your name', 'Your name helps trip members know who is travelling with them.');
+      return;
+    }
+    try {
+      const user = await request('/v1/users/me', 'PATCH', { display_name: displayName.trim() });
+      setDisplayName(user.display_name);
+      setSelectedTrip((trip: any) => trip ? {
+        ...trip,
+        members: trip.members.map((member: any) => member.user_id === userId ? { ...member, display_name: user.display_name } : member),
+      } : trip);
+      Alert.alert('Name saved', 'Your trip member name has been updated.');
+    } catch (error: any) { Alert.alert('Could not save name', error.message); }
   }
 
   async function loadTrips() {
@@ -287,8 +305,13 @@ export default function App() {
   async function createPackingItem() {
     if (!packingTitle.trim() || !selectedTrip) return;
     try {
-      await request(`/v1/trips/${selectedTrip.trip_id}/packing-items`, 'POST', { title: packingTitle.trim(), quantity: 1 });
+      await request(`/v1/trips/${selectedTrip.trip_id}/packing-items`, 'POST', {
+        title: packingTitle.trim(),
+        quantity: 1,
+        assigned_user_id: packingAssigneeId || null,
+      });
       setPackingTitle('');
+      setPackingAssigneeId('');
       await loadPackingItems();
     } catch (error: any) { Alert.alert('Could not add packing item', error.message); }
   }
@@ -606,6 +629,11 @@ export default function App() {
           {plansTab === 'packing' && <>
             <Text style={styles.note}>Use one shared checklist so nothing is forgotten.</Text>
             <TextInput style={styles.input} value={packingTitle} onChangeText={setPackingTitle} placeholder="Example: Phone charger" />
+            <Text style={styles.label}>Who is bringing it?</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
+              <AssigneeButton label="Anyone" active={!packingAssigneeId} onPress={() => setPackingAssigneeId('')} />
+              {selectedTrip.members.map((member: any) => <AssigneeButton key={member.user_id} label={member.display_name} active={packingAssigneeId === member.user_id} onPress={() => setPackingAssigneeId(member.user_id)} />)}
+            </ScrollView>
             <PrimaryButton title="Add packing item" onPress={createPackingItem} />
             {packingItems.length === 0 && <Text style={styles.note}>No items yet. Add what the group needs.</Text>}
             {packingItems.map((item) => <Pressable key={item.packing_item_id} style={styles.packingItem} onPress={() => togglePackingItem(item)}><Text style={styles.checkmark}>{item.is_packed ? '✓' : '○'}</Text><View style={{ flex: 1 }}><Text style={[styles.vehicleName, item.is_packed && styles.packedText]}>{item.title}{item.quantity > 1 ? ` ×${item.quantity}` : ''}</Text>{item.assigned_to && <Text style={styles.note}>{item.assigned_to}</Text>}</View></Pressable>)}
@@ -646,6 +674,9 @@ export default function App() {
         <Text style={styles.subtitle}>Your group, one journey.</Text>
       </View>
       <View style={styles.panel}>
+        <Text style={styles.label}>Your name</Text>
+        <TextInput style={styles.input} value={displayName} onChangeText={setDisplayName} placeholder="Your name" />
+        <PrimaryButton title="Save name" onPress={updateDisplayName} />
       <PrimaryButton title="+ Create a trip" onPress={() => setScreen('create')} />
         <PrimaryButton title="Join with invitation" onPress={() => setScreen('invite')} />
         <Text style={styles.sectionTitle}>Your trips</Text>
@@ -696,6 +727,10 @@ function VoteButton({label, active, onPress}: {label: string; active: boolean; o
   return <Pressable style={[styles.voteButton, active && styles.voteButtonActive]} onPress={onPress}><Text style={[styles.voteText, active && styles.voteTextActive]}>{label}</Text></Pressable>;
 }
 
+function AssigneeButton({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
+  return <Pressable style={[styles.assigneeChip, active && styles.assigneeChipActive]} onPress={onPress}><Text style={[styles.assigneeText, active && styles.assigneeTextActive]}>{label}</Text></Pressable>;
+}
+
 function formatMoney(amountCents: number) {
   return `$${(Math.abs(amountCents) / 100).toFixed(2)}`;
 }
@@ -738,6 +773,11 @@ const styles = StyleSheet.create({
   vehicleActions: {flexDirection: 'row', gap: 16},
   message: {padding: 12, borderRadius: 10, backgroundColor: '#F4F7FB', gap: 4},
   categoryRow: {flexDirection: 'row', gap: 8},
+  assigneeRow: {gap: 8, paddingVertical: 2},
+  assigneeChip: {paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: '#D8E0EA', borderRadius: 16},
+  assigneeChipActive: {backgroundColor: '#E2F0FC', borderColor: '#1769AA'},
+  assigneeText: {fontWeight: '600', color: '#4A5B70'},
+  assigneeTextActive: {color: '#1769AA'},
   categoryButton: {flex: 1, borderWidth: 1, borderColor: '#D8E0EA', borderRadius: 10, paddingVertical: 10, alignItems: 'center'},
   categoryButtonActive: {backgroundColor: '#E2F0FC', borderColor: '#1769AA'},
   categoryText: {fontWeight: '600', color: '#4A5B70'},
