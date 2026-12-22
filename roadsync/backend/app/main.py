@@ -408,7 +408,7 @@ def place_types_for(preferences, category):
     return types or ["tourist_attraction", "park", "museum"]
 
 @app.get("/v1/trips/{trip_id}/suggestions")
-def get_trip_suggestions(trip_id: UUID, proposal_id: UUID | None = None, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+def get_trip_suggestions(trip_id: UUID, proposal_id: UUID | None = None, category: str | None = None, query: str | None = None, filters: str | None = None, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
     member_count = db.execute(select(TripMember.user_id).where(TripMember.trip_id == trip_id)).scalars().all()
     preferences = db.execute(select(TripPreference).where(TripPreference.trip_id == trip_id)).scalars().all()
@@ -439,9 +439,32 @@ def get_trip_suggestions(trip_id: UUID, proposal_id: UUID | None = None, user_id
     ).scalars().all()
     latitude = sum(location.latitude for location in locations) / len(locations) if locations else trip.destination_lat
     longitude = sum(location.longitude for location in locations) / len(locations) if locations else trip.destination_lng
-    category = proposal.category if proposal else "activity"
+    category = proposal.category if proposal else category or "activity"
+    if category not in ("activity", "food", "break", "sight", "places", "cuisine"):
+        raise HTTPException(422, "Unsupported suggestion category")
+    if category in ("cuisine", "places"):
+        category = "food" if category == "cuisine" else "activity"
+    selected_filters = {item.strip().lower() for item in (filters or "").split(",") if item.strip()}
     food_preferences = [preference.food_preferences for preference in preferences if preference.food_preferences]
-    if category == "food" and food_preferences:
+    if query or selected_filters:
+        endpoint = "https://places.googleapis.com/v1/places:searchText"
+        filter_terms = {
+            "food": "restaurants",
+            "activities": "things to do",
+            "kids": "family friendly",
+            "nature": "parks nature",
+            "shopping": "shopping",
+            "quick stop": "coffee restroom convenience store",
+        }
+        search_terms = [query.strip() if query else ""] + [filter_terms[filter_name] for filter_name in selected_filters if filter_name in filter_terms]
+        payload = {
+            "textQuery": " ".join(term for term in search_terms if term) or "nearby places",
+            "pageSize": 10,
+            "locationBias": {"circle": {"center": {"latitude": latitude, "longitude": longitude}, "radius": 3000 if "low detour" in selected_filters else 15000}},
+        }
+        if "open now" in selected_filters:
+            payload["openNow"] = True
+    elif category == "food" and food_preferences:
         endpoint = "https://places.googleapis.com/v1/places:searchText"
         payload = {
             "textQuery": f"{' '.join(food_preferences[:3])} restaurants",

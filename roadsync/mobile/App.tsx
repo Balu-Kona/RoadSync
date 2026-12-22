@@ -77,6 +77,8 @@ export default function App() {
   const [foodPreferences, setFoodPreferences] = useState('');
   const [travelBudget, setTravelBudget] = useState('flexible');
   const [suggestions, setSuggestions] = useState<SuggestionsResult | null>(null);
+  const [smartRequest, setSmartRequest] = useState('');
+  const [smartFilters, setSmartFilters] = useState<string[]>([]);
   const [polls, setPolls] = useState<TripPoll[]>([]);
   const [pollQuestion, setPollQuestion] = useState('Which cuisine should we choose?');
   const [pollOptions, setPollOptions] = useState('Mexican, Indian, Italian');
@@ -394,12 +396,20 @@ export default function App() {
     } catch (error: any) { Alert.alert('Could not save preferences', error.message); }
   }
 
-  async function loadSuggestions(proposalId?: string) {
+  async function loadSuggestions(proposalId?: string, category?: 'activity' | 'food', query?: string, filters?: string[]) {
     if (!selectedTrip) return;
     try {
-      const suffix = proposalId ? `?proposal_id=${proposalId}` : '';
+      const parameters = proposalId ? [`proposal_id=${proposalId}`] : [];
+      if (category) parameters.push(`category=${category}`);
+      if (query?.trim()) parameters.push(`query=${encodeURIComponent(query.trim())}`);
+      if (filters?.length) parameters.push(`filters=${encodeURIComponent(filters.join(','))}`);
+      const suffix = parameters.length ? `?${parameters.join('&')}` : '';
       setSuggestions(await request(`/v1/trips/${selectedTrip.trip_id}/suggestions${suffix}`));
     } catch (error: any) { Alert.alert('Could not load suggestions', error.message); }
+  }
+
+  function toggleSmartFilter(filter: string) {
+    setSmartFilters((current) => current.includes(filter) ? current.filter((item) => item !== filter) : [...current, filter]);
   }
 
   async function loadPolls() {
@@ -728,11 +738,12 @@ export default function App() {
             <CategoryButton label="Balanced" active={travelPace === 'balanced'} onPress={() => setTravelPace('balanced')} />
             <CategoryButton label="Active" active={travelPace === 'active'} onPress={() => setTravelPace('active')} />
           </View>
-          <Text style={styles.label}>Things you like to do</Text>
+          <Text style={styles.label}>Things you like to do (select all that apply)</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
-            {['Food', 'Nature', 'History', 'Shopping', 'Adventure', 'Nightlife'].map((interest) => <AssigneeButton key={interest} label={interest} active={interests.includes(interest.toLowerCase())} onPress={() => toggleInterest(interest.toLowerCase())} />)}
+            {[['Food', 'food'], ['Nature', 'nature'], ['Museums & history', 'history'], ['Shopping', 'shopping'], ['Adventure', 'adventure'], ['Nightlife', 'nightlife']].map(([label, value]) => <AssigneeButton key={value} label={label} active={interests.includes(value)} onPress={() => toggleInterest(value)} />)}
           </ScrollView>
-          <TextInput style={styles.input} value={foodPreferences} onChangeText={setFoodPreferences} placeholder="Food preferences, e.g. vegetarian, tacos" />
+          <Text style={styles.label}>Food and cuisine preferences</Text>
+          <TextInput style={styles.input} value={foodPreferences} onChangeText={setFoodPreferences} placeholder="For food only: e.g. Indian, vegetarian, tacos" />
           <Text style={styles.label}>Budget</Text>
           <View style={styles.categoryRow}>
             <CategoryButton label="Low" active={travelBudget === 'low'} onPress={() => setTravelBudget('low')} />
@@ -743,9 +754,15 @@ export default function App() {
           <Text style={styles.sectionTitle}>Group profile</Text>
           {tripPreferences.length === 0 && <Text style={styles.note}>No one has completed preferences yet.</Text>}
           {tripPreferences.map((preference) => <Text key={preference.user_id} style={styles.member}>• {preference.display_name}: {preference.interests.length ? preference.interests.join(', ') : 'Open to ideas'}</Text>)}
-          <Text style={styles.sectionTitle}>Nearby recommendations</Text>
+          <Text style={styles.sectionTitle}>What do you feel like right now?</Text>
+          <Text style={styles.note}>Type anything naturally, such as “Indian food”, “museums”, or “a kid-friendly nature stop”. Then select as many filters as help.</Text>
+          <TextInput style={styles.input} value={smartRequest} onChangeText={setSmartRequest} placeholder="Example: Indian food or museums" />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
+            {['Food', 'Activities', 'Kids', 'Nature', 'Shopping', 'Quick stop', 'Open now', 'Low detour'].map((filter) => <AssigneeButton key={filter} label={filter} active={smartFilters.includes(filter.toLowerCase())} onPress={() => toggleSmartFilter(filter.toLowerCase())} />)}
+          </ScrollView>
+          <PrimaryButton title="Find suitable places" onPress={() => loadSuggestions(undefined, undefined, smartRequest, smartFilters)} />
+          <Text style={styles.sectionTitle}>Voted stop ideas</Text>
           <Text style={styles.note}>Stop ideas unlock recommendations after all members vote, or when Yes reaches 60% of the trip.</Text>
-          <PrimaryButton title="Explore destination area" onPress={() => loadSuggestions()} />
           {stopProposals.map((proposal) => <Pressable key={proposal.proposal_id} style={styles.proposal} onPress={() => loadSuggestions(proposal.proposal_id)}><Text style={styles.vehicleName}>{proposal.title}</Text><Text style={styles.note}>Check group consensus and nearby recommendations</Text></Pressable>)}
           {suggestions && !suggestions.ready && <Text style={styles.note}>{suggestions.reason}: {suggestions.yes_votes}/{suggestions.required_yes} Yes votes, {suggestions.votes_received}/{suggestions.member_count} members voted.</Text>}
           {suggestions?.ready && <Text style={styles.note}>{suggestions.preferences_received}/{suggestions.member_count} members shared preferences.</Text>}
