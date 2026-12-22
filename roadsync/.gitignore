@@ -1,0 +1,7 @@
+.env
+mobile/.env
+mobile/node_modules/
+mobile/.expo/
+backend/firebase-service-account.json
+__pycache__/
+.pytest_cache/

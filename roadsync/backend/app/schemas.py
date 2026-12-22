@@ -1,0 +1,93 @@
+from datetime import datetime
+from uuid import UUID
+from pydantic import BaseModel, Field
+
+class DevUserCreate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=100)
+    email: str | None = None
+
+class UserOut(BaseModel):
+    user_id: UUID
+    display_name: str
+    email: str | None
+
+class DestinationIn(BaseModel):
+    name: str
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+class TripCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=150)
+    destination: DestinationIn
+    departure_at: datetime | None = None
+    route_mode: str = "flexible"
+    max_vehicles: int = Field(default=5, ge=1, le=20)
+
+class TripOut(BaseModel):
+    trip_id: UUID
+    name: str
+    destination_name: str
+    destination_lat: float
+    destination_lng: float
+    status: str
+    route_mode: str
+
+class JoinTrip(BaseModel):
+    invite_code: str
+
+class VehicleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    sharing_user_id: UUID | None = None
+
+class VehicleOut(BaseModel):
+    vehicle_id: UUID
+    name: str
+    status: str
+    sharing_user_id: UUID | None
+
+class VehicleUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+class VehicleLocationUpdate(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0)
+    captured_at: datetime
+
+class VehicleLocationOut(BaseModel):
+    vehicle_id: UUID
+    latitude: float
+    longitude: float
+    accuracy_m: float | None
+    captured_at: datetime
+
+class InvitationOut(BaseModel):
+    invite_code: str
+    trip_id: UUID
+    invitation_link: str
+
+class MessageCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+
+class StopProposalCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    category: str = Field(default="other", max_length=30)
+
+class StopVoteCreate(BaseModel):
+    vote: str = Field(pattern="^(yes|no)$")
+
+class TripPlanCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    details: str | None = Field(default=None, max_length=500)
+
+class PackingItemCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    quantity: int = Field(default=1, ge=1, le=99)
+    assigned_user_id: UUID | None = None
+
+class PackingItemUpdate(BaseModel):
+    is_packed: bool
+
+class ExpenseCreate(BaseModel):
+    description: str = Field(min_length=1, max_length=160)
+    amount_cents: int = Field(gt=0, le=10_000_000)

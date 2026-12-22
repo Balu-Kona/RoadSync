@@ -1,0 +1,414 @@
+import secrets
+import logging
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+from fastapi import FastAPI, Depends, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+from sqlalchemy import delete, select
+from app.database import get_db
+from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripStatus
+from app.schemas import DevUserCreate, UserOut, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate
+from app.deps import current_user_id, require_member
+from app.config import settings
+from app.firebase_auth import verify_id_token
+
+app = FastAPI(title="RoadSync API", version="0.1.0", description="RoadSync group travel coordination API")
+logger = logging.getLogger(__name__)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[x.strip() for x in settings.cors_origins.split(",") if x.strip()] or ["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "roadsync-api"}
+
+@app.post("/v1/users/dev-bootstrap", response_model=UserOut)
+def dev_bootstrap(payload: DevUserCreate, db: Session = Depends(get_db)):
+    if settings.app_env != "development":
+        raise HTTPException(404, "Not found")
+    user = User(display_name=payload.display_name, email=payload.email)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {"user_id": user.id, "display_name": user.display_name, "email": user.email}
+
+@app.post("/v1/users/firebase-bootstrap", response_model=UserOut)
+def firebase_bootstrap(payload: DevUserCreate, authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Missing Firebase bearer token")
+    try:
+        claims = verify_id_token(authorization[7:])
+    except Exception:
+        logger.exception("Firebase token verification failed")
+        raise HTTPException(401, "Invalid Firebase token")
+    user = db.execute(select(User).where(User.firebase_uid == claims["uid"])).scalar_one_or_none()
+    if not user:
+        user = User(firebase_uid=claims["uid"], display_name=payload.display_name, email=claims.get("email"))
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    return {"user_id": user.id, "display_name": user.display_name, "email": user.email}
+
+@app.post("/v1/trips", response_model=TripOut)
+def create_trip(payload: TripCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    if not db.get(User, user_id):
+        raise HTTPException(404, "User not found; bootstrap a development user first")
+    if payload.route_mode not in ("shared", "flexible"):
+        raise HTTPException(422, "route_mode must be shared or flexible")
+    trip = Trip(
+        name=payload.name,
+        organizer_id=user_id,
+        destination_name=payload.destination.name,
+        destination_lat=payload.destination.latitude,
+        destination_lng=payload.destination.longitude,
+        departure_at=payload.departure_at,
+        route_mode=payload.route_mode,
+        status=TripStatus.planning,
+    )
+    db.add(trip)
+    db.flush()
+    db.add(TripMember(trip_id=trip.id, user_id=user_id, role="organizer"))
+    db.commit()
+    db.refresh(trip)
+    return trip_out(trip)
+
+def trip_out(trip):
+    return {
+        "trip_id": trip.id,
+        "name": trip.name,
+        "destination_name": trip.destination_name,
+        "destination_lat": trip.destination_lat,
+        "destination_lng": trip.destination_lng,
+        "status": trip.status.value if hasattr(trip.status, "value") else trip.status,
+        "route_mode": trip.route_mode,
+    }
+
+@app.get("/v1/trips")
+def list_trips(user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(Trip).join(TripMember, Trip.id == TripMember.trip_id).where(TripMember.user_id == user_id)
+    ).scalars().all()
+    return [trip_out(t) for t in rows]
+
+@app.get("/v1/trips/{trip_id}")
+def get_trip(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    trip = db.get(Trip, trip_id)
+    vehicles = db.execute(select(Vehicle).where(Vehicle.trip_id == trip_id)).scalars().all()
+    locations = {
+        location.vehicle_id: location
+        for location in db.execute(
+            select(VehicleLocation).where(VehicleLocation.vehicle_id.in_([vehicle.id for vehicle in vehicles]))
+        ).scalars()
+    } if vehicles else {}
+    members = db.execute(
+        select(TripMember, User).join(User, User.id == TripMember.user_id).where(TripMember.trip_id == trip_id)
+    ).all()
+    return {
+        **trip_out(trip),
+        "members": [{"user_id": str(m.user_id), "display_name": user.display_name, "role": m.role} for m, user in members],
+        "vehicles": [{
+            "vehicle_id": str(v.id), "name": v.name,
+            "status": v.status, "sharing_user_id": str(v.sharing_user_id) if v.sharing_user_id else None,
+            "location": location_out(locations.get(v.id))
+        } for v in vehicles]
+    }
+
+def location_out(location):
+    if not location:
+        return None
+    return {
+        "latitude": location.latitude,
+        "longitude": location.longitude,
+        "accuracy_m": location.accuracy_m,
+        "captured_at": location.captured_at,
+    }
+
+@app.get("/v1/trips/{trip_id}/messages")
+def list_messages(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    return [{"message_id": str(message.id), "body": message.body, "display_name": user.display_name, "created_at": message.created_at} for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
+
+@app.post("/v1/trips/{trip_id}/messages")
+def create_message(trip_id: UUID, payload: MessageCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    message = TripMessage(trip_id=trip_id, user_id=user_id, body=payload.body)
+    db.add(message); db.commit()
+    return {"message_id": str(message.id), "body": message.body}
+
+def stop_proposal_out(proposal, proposer, votes, user_id):
+    return {
+        "proposal_id": str(proposal.id),
+        "title": proposal.title,
+        "category": proposal.category,
+        "status": proposal.status,
+        "display_name": proposer.display_name,
+        "created_at": proposal.created_at,
+        "yes_count": sum(vote.vote == "yes" for vote in votes),
+        "no_count": sum(vote.vote == "no" for vote in votes),
+        "my_vote": next((vote.vote for vote in votes if vote.user_id == user_id), None),
+    }
+
+@app.get("/v1/trips/{trip_id}/stop-proposals")
+def list_stop_proposals(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    rows = db.execute(
+        select(StopProposal, User)
+        .join(User, User.id == StopProposal.proposer_id)
+        .where(StopProposal.trip_id == trip_id)
+        .order_by(StopProposal.created_at.desc())
+    ).all()
+    proposals = []
+    for proposal, proposer in rows:
+        votes = db.execute(select(StopVote).where(StopVote.proposal_id == proposal.id)).scalars().all()
+        proposals.append(stop_proposal_out(proposal, proposer, votes, user_id))
+    return proposals
+
+@app.post("/v1/trips/{trip_id}/stop-proposals")
+def create_stop_proposal(trip_id: UUID, payload: StopProposalCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    proposal = StopProposal(
+        trip_id=trip_id,
+        proposer_id=user_id,
+        title=payload.title,
+        category=payload.category,
+    )
+    db.add(proposal)
+    db.commit()
+    return {"proposal_id": str(proposal.id), "title": proposal.title}
+
+@app.post("/v1/stop-proposals/{proposal_id}/vote")
+def vote_on_stop_proposal(proposal_id: UUID, payload: StopVoteCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    proposal = db.get(StopProposal, proposal_id)
+    if not proposal:
+        raise HTTPException(404, "Stop proposal not found")
+    require_member(db, proposal.trip_id, user_id)
+    vote = db.get(StopVote, (proposal_id, user_id))
+    if vote:
+        vote.vote = payload.vote
+    else:
+        db.add(StopVote(proposal_id=proposal_id, user_id=user_id, vote=payload.vote))
+    db.commit()
+    return {"proposal_id": str(proposal_id), "vote": payload.vote}
+
+@app.get("/v1/trips/{trip_id}/plans")
+def list_trip_plans(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    return [{
+        "plan_id": str(plan.id), "title": plan.title, "details": plan.details,
+        "display_name": creator.display_name, "created_at": plan.created_at,
+    } for plan, creator in db.execute(
+        select(TripPlan, User).join(User, User.id == TripPlan.creator_id)
+        .where(TripPlan.trip_id == trip_id).order_by(TripPlan.created_at)
+    ).all()]
+
+@app.post("/v1/trips/{trip_id}/plans")
+def create_trip_plan(trip_id: UUID, payload: TripPlanCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    plan = TripPlan(trip_id=trip_id, creator_id=user_id, title=payload.title, details=payload.details)
+    db.add(plan)
+    db.commit()
+    return {"plan_id": str(plan.id), "title": plan.title}
+
+@app.get("/v1/trips/{trip_id}/packing-items")
+def list_packing_items(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    items = db.execute(select(PackingItem).where(PackingItem.trip_id == trip_id).order_by(PackingItem.is_packed, PackingItem.created_at)).scalars().all()
+    users = {member.user_id: user.display_name for member, user in db.execute(select(TripMember, User).join(User, User.id == TripMember.user_id).where(TripMember.trip_id == trip_id)).all()}
+    return [{
+        "packing_item_id": str(item.id), "title": item.title, "quantity": item.quantity,
+        "is_packed": item.is_packed,
+        "assigned_to": users.get(item.assigned_user_id),
+    } for item in items]
+
+@app.post("/v1/trips/{trip_id}/packing-items")
+def create_packing_item(trip_id: UUID, payload: PackingItemCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    if payload.assigned_user_id and not db.get(TripMember, (trip_id, payload.assigned_user_id)):
+        raise HTTPException(422, "Assigned user must belong to the trip")
+    item = PackingItem(trip_id=trip_id, creator_id=user_id, title=payload.title, quantity=payload.quantity, assigned_user_id=payload.assigned_user_id)
+    db.add(item)
+    db.commit()
+    return {"packing_item_id": str(item.id), "title": item.title}
+
+@app.patch("/v1/packing-items/{packing_item_id}")
+def update_packing_item(packing_item_id: UUID, payload: PackingItemUpdate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    item = db.get(PackingItem, packing_item_id)
+    if not item:
+        raise HTTPException(404, "Packing item not found")
+    require_member(db, item.trip_id, user_id)
+    item.is_packed = payload.is_packed
+    db.commit()
+    return {"packing_item_id": str(item.id), "is_packed": item.is_packed}
+
+@app.get("/v1/trips/{trip_id}/expenses")
+def list_expenses(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    members = db.execute(select(TripMember, User).join(User, User.id == TripMember.user_id).where(TripMember.trip_id == trip_id)).all()
+    balances = {member.user_id: 0 for member, _ in members}
+    expenses = db.execute(select(TripExpense, User).join(User, User.id == TripExpense.paid_by_user_id).where(TripExpense.trip_id == trip_id).order_by(TripExpense.created_at.desc())).all()
+    expense_out = []
+    for expense, payer in expenses:
+        shares = db.execute(select(ExpenseShare).where(ExpenseShare.expense_id == expense.id)).scalars().all()
+        balances[expense.paid_by_user_id] += expense.amount_cents
+        for share in shares:
+            balances[share.user_id] -= share.amount_cents
+        expense_out.append({
+            "expense_id": str(expense.id), "description": expense.description,
+            "amount_cents": expense.amount_cents, "paid_by": payer.display_name,
+            "share_count": len(shares), "your_share_cents": next((share.amount_cents for share in shares if share.user_id == user_id), 0),
+        })
+    return {
+        "expenses": expense_out,
+        "balances": [{"user_id": str(member.user_id), "display_name": user.display_name, "amount_cents": balances[member.user_id]} for member, user in members],
+    }
+
+@app.post("/v1/trips/{trip_id}/expenses")
+def create_expense(trip_id: UUID, payload: ExpenseCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    member_ids = db.execute(select(TripMember.user_id).where(TripMember.trip_id == trip_id)).scalars().all()
+    if not member_ids:
+        raise HTTPException(422, "Trip has no members")
+    expense = TripExpense(trip_id=trip_id, paid_by_user_id=user_id, description=payload.description, amount_cents=payload.amount_cents)
+    db.add(expense)
+    db.flush()
+    base_share, remainder = divmod(payload.amount_cents, len(member_ids))
+    for index, member_id in enumerate(member_ids):
+        db.add(ExpenseShare(expense_id=expense.id, user_id=member_id, amount_cents=base_share + (1 if index < remainder else 0)))
+    db.commit()
+    return {"expense_id": str(expense.id), "description": expense.description}
+
+@app.post("/v1/trips/{trip_id}/invitations", response_model=InvitationOut)
+def create_invitation(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    membership = require_member(db, trip_id, user_id)
+    if membership.role not in ("organizer", "admin"):
+        raise HTTPException(403, "Only organizers and admins can invite")
+    code = secrets.token_urlsafe(18)
+    invite = Invitation(trip_id=trip_id, invite_code=code, expires_at=datetime.now(timezone.utc) + timedelta(days=7))
+    db.add(invite)
+    db.commit()
+    return {"invite_code": code, "trip_id": trip_id, "invitation_link": f"roadsync://invite?code={code}"}
+
+@app.post("/v1/trips/join")
+def join_trip(payload: JoinTrip, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    invite = db.execute(select(Invitation).where(Invitation.invite_code == payload.invite_code)).scalar_one_or_none()
+    if not invite:
+        raise HTTPException(404, "Invitation not found")
+    if invite.expires_at and invite.expires_at < datetime.now(timezone.utc):
+        raise HTTPException(410, "Invitation has expired")
+    if invite.accepted_by_user_id and invite.accepted_by_user_id != user_id:
+        raise HTTPException(409, "Invitation has already been used")
+    if db.get(TripMember, (invite.trip_id, user_id)):
+        return {"trip_id": str(invite.trip_id), "joined": True}
+    db.add(TripMember(trip_id=invite.trip_id, user_id=user_id, role="member"))
+    invite.accepted_by_user_id = user_id
+    invite.accepted_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"trip_id": str(invite.trip_id), "joined": True}
+
+@app.post("/v1/trips/{trip_id}/vehicles", response_model=VehicleOut)
+def create_vehicle(trip_id: UUID, payload: VehicleCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    membership = require_member(db, trip_id, user_id)
+    if membership.role not in ("organizer", "admin") and payload.sharing_user_id != user_id:
+        raise HTTPException(403, "Members can only add a vehicle assigned to themselves")
+    if payload.sharing_user_id:
+        if not db.get(TripMember, (trip_id, payload.sharing_user_id)):
+            raise HTTPException(422, "Location-sharing user must be a trip member")
+    vehicle = Vehicle(trip_id=trip_id, name=payload.name, sharing_user_id=payload.sharing_user_id)
+    db.add(vehicle)
+    db.commit()
+    db.refresh(vehicle)
+    return {"vehicle_id": vehicle.id, "name": vehicle.name, "status": vehicle.status, "sharing_user_id": vehicle.sharing_user_id}
+
+@app.patch("/v1/vehicles/{vehicle_id}", response_model=VehicleOut)
+def update_vehicle(vehicle_id: UUID, payload: VehicleUpdate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    vehicle = db.get(Vehicle, vehicle_id)
+    if not vehicle:
+        raise HTTPException(404, "Vehicle not found")
+    membership = require_member(db, vehicle.trip_id, user_id)
+    if membership.role not in ("organizer", "admin") and vehicle.sharing_user_id != user_id:
+        raise HTTPException(403, "Only the assigned member can rename this vehicle")
+    vehicle.name = payload.name
+    db.commit()
+    db.refresh(vehicle)
+    return {"vehicle_id": vehicle.id, "name": vehicle.name, "status": vehicle.status, "sharing_user_id": vehicle.sharing_user_id}
+
+@app.delete("/v1/vehicles/{vehicle_id}")
+def delete_vehicle(vehicle_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    vehicle = db.get(Vehicle, vehicle_id)
+    if not vehicle:
+        raise HTTPException(404, "Vehicle not found")
+    membership = require_member(db, vehicle.trip_id, user_id)
+    if membership.role not in ("organizer", "admin") and vehicle.sharing_user_id != user_id:
+        raise HTTPException(403, "Only the assigned member can delete this vehicle")
+    db.execute(delete(VehicleLocation).where(VehicleLocation.vehicle_id == vehicle_id))
+    db.execute(delete(VehicleMember).where(VehicleMember.vehicle_id == vehicle_id))
+    db.delete(vehicle)
+    db.commit()
+    return {"deleted": True}
+
+@app.put("/v1/vehicles/{vehicle_id}/location", response_model=VehicleLocationOut)
+def update_vehicle_location(vehicle_id: UUID, payload: VehicleLocationUpdate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    vehicle = db.get(Vehicle, vehicle_id)
+    if not vehicle:
+        raise HTTPException(404, "Vehicle not found")
+    if vehicle.sharing_user_id != user_id:
+        raise HTTPException(403, "Only the vehicle's sharing user can update its location")
+    location = db.get(VehicleLocation, vehicle_id)
+    if not location:
+        location = VehicleLocation(vehicle_id=vehicle_id, **payload.model_dump())
+        db.add(location)
+    else:
+        location.latitude = payload.latitude
+        location.longitude = payload.longitude
+        location.accuracy_m = payload.accuracy_m
+        location.captured_at = payload.captured_at
+        location.received_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(location)
+    return {
+        "vehicle_id": location.vehicle_id,
+        "latitude": location.latitude,
+        "longitude": location.longitude,
+        "accuracy_m": location.accuracy_m,
+        "captured_at": location.captured_at,
+    }
+
+@app.post("/v1/vehicles/{vehicle_id}/members")
+def assign_vehicle_member(vehicle_id: UUID, user_to_assign: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    vehicle = db.get(Vehicle, vehicle_id)
+    if not vehicle:
+        raise HTTPException(404, "Vehicle not found")
+    membership = require_member(db, vehicle.trip_id, user_id)
+    if membership.role not in ("organizer", "admin"):
+        raise HTTPException(403, "Only organizers and admins can assign passengers")
+    if not db.get(TripMember, (vehicle.trip_id, user_to_assign)):
+        raise HTTPException(422, "User must belong to the trip")
+    db.merge(VehicleMember(vehicle_id=vehicle_id, user_id=user_to_assign))
+    db.commit()
+    return {"assigned": True}
+
+@app.post("/v1/trips/{trip_id}/start")
+def start_trip(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    membership = require_member(db, trip_id, user_id)
+    if membership.role not in ("organizer", "admin"):
+        raise HTTPException(403, "Only organizers and admins can start trips")
+    trip = db.get(Trip, trip_id)
+    trip.status = TripStatus.active
+    db.commit()
+    return {"trip_id": str(trip_id), "status": "active"}
+
+@app.post("/v1/trips/{trip_id}/complete")
+def complete_trip(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    membership = require_member(db, trip_id, user_id)
+    if membership.role not in ("organizer", "admin"):
+        raise HTTPException(403, "Only organizers and admins can complete trips")
+    trip = db.get(Trip, trip_id)
+    trip.status = TripStatus.completed
+    db.commit()
+    return {"trip_id": str(trip_id), "status": "completed"}

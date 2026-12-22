@@ -1,0 +1,755 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as Location from 'expo-location';
+import MapView, { Marker } from 'react-native-maps';
+import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword } from 'firebase/auth';
+import { auth } from './firebase';
+import {
+  SafeAreaView, View, Text, TextInput, Pressable, FlatList, Share,
+  ActivityIndicator, Alert, StyleSheet, ScrollView
+} from 'react-native';
+
+const API = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000';
+
+type Trip = {
+  trip_id: string;
+  name: string;
+  destination_name: string;
+  status: string;
+  route_mode: string;
+};
+
+type DestinationSuggestion = { display_name: string; lat: string; lon: string };
+type StopProposal = {
+  proposal_id: string;
+  title: string;
+  category: string;
+  display_name: string;
+  yes_count: number;
+  no_count: number;
+  my_vote: 'yes' | 'no' | null;
+};
+type TripPlan = { plan_id: string; title: string; details: string | null; display_name: string };
+type PackingItem = { packing_item_id: string; title: string; quantity: number; is_packed: boolean; assigned_to: string | null };
+type ExpenseSummary = {
+  expenses: { expense_id: string; description: string; amount_cents: number; paid_by: string; share_count: number; your_share_cents: number }[];
+  balances: { user_id: string; display_name: string; amount_cents: number }[];
+};
+
+export default function App() {
+  const [screen, setScreen] = useState<'home'|'create'|'trip'|'invite'>('home');
+  const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'chat'|'plans'|'expenses'|'memories'>('overview');
+  const [userId, setUserId] = useState<string | null>(null);
+  const [displayName, setDisplayName] = useState('RoadSync User');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [trips, setTrips] = useState<Trip[]>([]);
+  const [selectedTrip, setSelectedTrip] = useState<any>(null);
+  const [tripName, setTripName] = useState('Weekend Road Trip');
+  const [destination, setDestination] = useState('New York');
+  const [destinationSuggestions, setDestinationSuggestions] = useState<DestinationSuggestion[]>([]);
+  const [lat, setLat] = useState('40.7128');
+  const [lng, setLng] = useState('-74.0060');
+  const [loading, setLoading] = useState(false);
+  const [inviteCode, setInviteCode] = useState('');
+  const [messages, setMessages] = useState<any[]>([]);
+  const [messageBody, setMessageBody] = useState('');
+  const [stopProposals, setStopProposals] = useState<StopProposal[]>([]);
+  const [stopTitle, setStopTitle] = useState('');
+  const [stopCategory, setStopCategory] = useState('food');
+  const [plansTab, setPlansTab] = useState<'itinerary' | 'packing'>('itinerary');
+  const [plans, setPlans] = useState<TripPlan[]>([]);
+  const [planTitle, setPlanTitle] = useState('');
+  const [planDetails, setPlanDetails] = useState('');
+  const [packingItems, setPackingItems] = useState<PackingItem[]>([]);
+  const [packingTitle, setPackingTitle] = useState('');
+  const [expenseSummary, setExpenseSummary] = useState<ExpenseSummary | null>(null);
+  const [expenseDescription, setExpenseDescription] = useState('');
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [currentLocation, setCurrentLocation] = useState<Location.LocationObjectCoords | null>(null);
+  const [isSharingLocation, setIsSharingLocation] = useState(false);
+  const locationSubscription = useRef<Location.LocationSubscription | null>(null);
+  const mapRef = useRef<MapView | null>(null);
+
+  async function request(path: string, method = 'GET', body?: unknown) {
+    const firebaseUser = auth.currentUser;
+    if (!firebaseUser) throw new Error('Your sign-in session has expired. Please sign in again.');
+    const token = await firebaseUser.getIdToken();
+    const response = await fetch(`${API}${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || 'Request failed');
+    return data;
+  }
+
+  async function bootstrap(createAccount: boolean) {
+    setLoading(true);
+    try {
+      let credential;
+      credential = createAccount
+        ? await createUserWithEmailAndPassword(auth, email.trim(), password)
+        : await signInWithEmailAndPassword(auth, email.trim(), password);
+      await bootstrapFirebaseUser(credential.user, displayName);
+    } catch (e: any) {
+      Alert.alert('Setup error', e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function bootstrapFirebaseUser(firebaseUser: any, fallbackName: string) {
+    const token = await firebaseUser.getIdToken();
+    const response = await fetch(`${API}/v1/users/firebase-bootstrap`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ display_name: firebaseUser.displayName || fallbackName || firebaseUser.email.split('@')[0] }) });
+    const user = await response.json();
+    if (!response.ok) throw new Error(user.detail || 'Sign-in failed');
+    setUserId(user.user_id);
+  }
+
+  async function loadTrips() {
+    if (!userId) return;
+    setLoading(true);
+    try {
+      setTrips(await request('/v1/trips'));
+    } catch (e: any) {
+      Alert.alert('Could not load trips', e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function createTrip() {
+    setLoading(true);
+    try {
+      const trip = await request('/v1/trips', 'POST', {
+        name: tripName,
+        destination: {
+          name: destination,
+          latitude: Number(lat),
+          longitude: Number(lng)
+        },
+        route_mode: 'flexible',
+        max_vehicles: 5
+      });
+      await loadTrip(trip.trip_id);
+    } catch (e: any) {
+      Alert.alert('Could not create trip', e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function lookUpDestination() {
+    if (!destination.trim()) return;
+    setLoading(true);
+    try {
+      const results = await Location.geocodeAsync(destination.trim());
+      if (!results.length) throw new Error('No matching destination found');
+      setLat(String(results[0].latitude));
+      setLng(String(results[0].longitude));
+    } catch (error: any) {
+      Alert.alert('Could not find destination', error.message || 'Try a more specific city and state.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function selectDestination(suggestion: DestinationSuggestion) {
+    setDestination(suggestion.display_name);
+    setLat(suggestion.lat);
+    setLng(suggestion.lon);
+    setDestinationSuggestions([]);
+  }
+
+  async function loadTrip(id: string) {
+    try {
+      const trip = await request(`/v1/trips/${id}`);
+      setSelectedTrip(trip);
+      setScreen('trip');
+      loadTrips();
+    } catch (e: any) {
+      Alert.alert('Could not open trip', e.message);
+    }
+  }
+
+  async function addVehicle() {
+    if (!selectedTrip) return;
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/vehicles`, 'POST', {
+        name: `Car ${selectedTrip.vehicles.length + 1}`,
+        sharing_user_id: userId
+      });
+      await loadTrip(selectedTrip.trip_id);
+    } catch (e: any) {
+      Alert.alert('Could not add vehicle', e.message);
+    }
+  }
+
+  function renameVehicle(vehicle: any) {
+    Alert.prompt('Rename vehicle', 'Enter a new vehicle name', async (name) => {
+      if (!name?.trim()) return;
+      try {
+        await request(`/v1/vehicles/${vehicle.vehicle_id}`, 'PATCH', { name: name.trim() });
+        await loadTrip(selectedTrip.trip_id);
+      } catch (error: any) { Alert.alert('Could not rename vehicle', error.message); }
+    }, 'plain-text', vehicle.name);
+  }
+
+  function deleteVehicle(vehicle: any) {
+    Alert.alert('Delete vehicle?', `Remove ${vehicle.name} from this trip?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+        try {
+          await request(`/v1/vehicles/${vehicle.vehicle_id}`, 'DELETE');
+          await loadTrip(selectedTrip.trip_id);
+        } catch (error: any) { Alert.alert('Could not delete vehicle', error.message); }
+      } },
+    ]);
+  }
+
+  async function invitePeople() {
+    try {
+      const invite = await request(`/v1/trips/${selectedTrip.trip_id}/invitations`, 'POST');
+      await Share.share({ message: `Join my RoadSync trip: ${invite.invitation_link}` });
+    } catch (error: any) { Alert.alert('Could not create invitation', error.message); }
+  }
+
+  async function acceptInvite() {
+    try {
+      const result = await request('/v1/trips/join', 'POST', { invite_code: inviteCode.trim() });
+      await loadTrip(result.trip_id);
+    } catch (error: any) { Alert.alert('Could not join trip', error.message); }
+  }
+
+  async function loadMessages() {
+    if (!selectedTrip) return;
+    try { setMessages(await request(`/v1/trips/${selectedTrip.trip_id}/messages`)); }
+    catch (error: any) { Alert.alert('Could not load chat', error.message); }
+  }
+
+  async function sendMessage() {
+    if (!messageBody.trim() || !selectedTrip) return;
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/messages`, 'POST', { body: messageBody.trim() });
+      setMessageBody('');
+      loadMessages();
+    } catch (error: any) { Alert.alert('Could not send message', error.message); }
+  }
+
+  async function loadStopProposals() {
+    if (!selectedTrip) return;
+    try { setStopProposals(await request(`/v1/trips/${selectedTrip.trip_id}/stop-proposals`)); }
+    catch (error: any) { Alert.alert('Could not load stop ideas', error.message); }
+  }
+
+  async function createStopProposal() {
+    if (!stopTitle.trim() || !selectedTrip) return;
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/stop-proposals`, 'POST', { title: stopTitle.trim(), category: stopCategory });
+      setStopTitle('');
+      await loadStopProposals();
+    } catch (error: any) { Alert.alert('Could not add stop idea', error.message); }
+  }
+
+  async function voteOnStop(proposal: StopProposal, vote: 'yes' | 'no') {
+    try {
+      await request(`/v1/stop-proposals/${proposal.proposal_id}/vote`, 'POST', { vote });
+      await loadStopProposals();
+    } catch (error: any) { Alert.alert('Could not save vote', error.message); }
+  }
+
+  async function loadPlans() {
+    if (!selectedTrip) return;
+    try { setPlans(await request(`/v1/trips/${selectedTrip.trip_id}/plans`)); }
+    catch (error: any) { Alert.alert('Could not load plans', error.message); }
+  }
+
+  async function createPlan() {
+    if (!planTitle.trim() || !selectedTrip) return;
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/plans`, 'POST', { title: planTitle.trim(), details: planDetails.trim() || null });
+      setPlanTitle('');
+      setPlanDetails('');
+      await loadPlans();
+    } catch (error: any) { Alert.alert('Could not add plan', error.message); }
+  }
+
+  async function loadPackingItems() {
+    if (!selectedTrip) return;
+    try { setPackingItems(await request(`/v1/trips/${selectedTrip.trip_id}/packing-items`)); }
+    catch (error: any) { Alert.alert('Could not load packing list', error.message); }
+  }
+
+  async function createPackingItem() {
+    if (!packingTitle.trim() || !selectedTrip) return;
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/packing-items`, 'POST', { title: packingTitle.trim(), quantity: 1 });
+      setPackingTitle('');
+      await loadPackingItems();
+    } catch (error: any) { Alert.alert('Could not add packing item', error.message); }
+  }
+
+  async function togglePackingItem(item: PackingItem) {
+    try {
+      await request(`/v1/packing-items/${item.packing_item_id}`, 'PATCH', { is_packed: !item.is_packed });
+      await loadPackingItems();
+    } catch (error: any) { Alert.alert('Could not update packing item', error.message); }
+  }
+
+  async function loadExpenses() {
+    if (!selectedTrip) return;
+    try { setExpenseSummary(await request(`/v1/trips/${selectedTrip.trip_id}/expenses`)); }
+    catch (error: any) { Alert.alert('Could not load expenses', error.message); }
+  }
+
+  async function createExpense() {
+    if (!selectedTrip || !expenseDescription.trim()) return;
+    const amountCents = Math.round(Number(expenseAmount) * 100);
+    if (!Number.isFinite(amountCents) || amountCents <= 0) {
+      Alert.alert('Enter a valid amount', 'Use an amount such as 24.50.');
+      return;
+    }
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/expenses`, 'POST', { description: expenseDescription.trim(), amount_cents: amountCents });
+      setExpenseDescription('');
+      setExpenseAmount('');
+      await loadExpenses();
+    } catch (error: any) { Alert.alert('Could not add expense', error.message); }
+  }
+
+  async function getCurrentLocation() {
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (permission.status !== 'granted') {
+        Alert.alert('Location permission needed', 'Allow location access to share your vehicle position during a trip.');
+        return;
+      }
+      const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      setCurrentLocation(location.coords);
+    } catch (error: any) {
+      Alert.alert('Could not get location', error.message || 'Please try again.');
+    }
+  }
+
+  function stopLocationSharing() {
+    locationSubscription.current?.remove();
+    locationSubscription.current = null;
+    setIsSharingLocation(false);
+  }
+
+  function showDestination() {
+    if (!selectedTrip) return;
+    mapRef.current?.animateToRegion({
+      latitude: selectedTrip.destination_lat,
+      longitude: selectedTrip.destination_lng,
+      latitudeDelta: 0.08,
+      longitudeDelta: 0.08,
+    });
+  }
+
+  async function startLocationSharing() {
+    const vehicle = selectedTrip?.vehicles.find((item: any) => item.sharing_user_id === userId);
+    if (!vehicle) {
+      Alert.alert('Add a vehicle first', 'Add a vehicle assigned to your development account before sharing its location.');
+      return;
+    }
+    const permission = await Location.requestForegroundPermissionsAsync();
+    if (permission.status !== 'granted') {
+      Alert.alert('Location permission needed', 'Allow location access to enable live sharing.');
+      return;
+    }
+    locationSubscription.current = await Location.watchPositionAsync(
+      { accuracy: Location.Accuracy.Balanced, timeInterval: 10000, distanceInterval: 25 },
+      (location) => {
+        setCurrentLocation(location.coords);
+        request(`/v1/vehicles/${vehicle.vehicle_id}/location`, 'PUT', {
+          latitude: location.coords.latitude,
+          longitude: location.coords.longitude,
+          accuracy_m: location.coords.accuracy,
+          captured_at: new Date(location.timestamp).toISOString(),
+        }).then((savedLocation) => {
+          setSelectedTrip((trip: any) => ({
+            ...trip,
+            vehicles: trip.vehicles.map((item: any) => item.vehicle_id === vehicle.vehicle_id
+              ? { ...item, location: savedLocation }
+              : item),
+          }));
+        }).catch((error) => {
+          stopLocationSharing();
+          Alert.alert('Location sharing stopped', error.message || 'Could not send your location.');
+        });
+      }
+    );
+    setIsSharingLocation(true);
+  }
+
+  useEffect(() => {
+    if (userId) loadTrips();
+  }, [userId]);
+
+  useEffect(() => onAuthStateChanged(auth, (firebaseUser: any) => {
+    if (firebaseUser) bootstrapFirebaseUser(firebaseUser, displayName).catch(() => setUserId(null));
+  }), []);
+
+  useEffect(() => {
+    const query = destination.trim();
+    if (screen !== 'create' || query.length < 3) {
+      setDestinationSuggestions([]);
+      return;
+    }
+    const timeout = setTimeout(async () => {
+      try {
+        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(query)}`);
+        if (response.ok) setDestinationSuggestions(await response.json());
+      } catch {
+        setDestinationSuggestions([]);
+      }
+    }, 500);
+    return () => clearTimeout(timeout);
+  }, [destination, screen]);
+
+  useEffect(() => () => stopLocationSharing(), []);
+
+  useEffect(() => {
+    if (screen !== 'trip' || !selectedTrip) return;
+    const refreshTimer = setInterval(() => loadTrip(selectedTrip.trip_id), 10000);
+    return () => clearInterval(refreshTimer);
+  }, [screen, selectedTrip?.trip_id]);
+
+  useEffect(() => {
+    if (currentLocation && screen === 'trip') {
+      mapRef.current?.animateToRegion({
+        latitude: currentLocation.latitude,
+        longitude: currentLocation.longitude,
+        latitudeDelta: 0.03,
+        longitudeDelta: 0.03,
+      });
+    }
+  }, [currentLocation, screen]);
+
+  if (!userId) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.hero}>
+          <Text style={styles.logo}>RoadSync</Text>
+          <Text style={styles.subtitle}>Travel together. Stay connected.</Text>
+        </View>
+        <View style={styles.panel}>
+          <Text style={styles.heading}>Welcome</Text>
+          <TextInput style={styles.input} value={displayName}
+            onChangeText={setDisplayName} placeholder="Your name" />
+          <TextInput autoCapitalize="none" autoComplete="email" keyboardType="email-address" style={styles.input} value={email} onChangeText={setEmail} placeholder="Email" />
+          <TextInput autoCapitalize="none" autoComplete="password" secureTextEntry style={styles.input} value={password} onChangeText={setPassword} placeholder="Password (6+ characters)" />
+          <PrimaryButton title="Sign in" onPress={() => bootstrap(false)} />
+          <PrimaryButton title="Create account" onPress={() => bootstrap(true)} />
+          {loading && <ActivityIndicator />}
+          <Text style={styles.note}>Sign in securely with Firebase.</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (screen === 'create') {
+    return (
+      <SafeAreaView style={styles.container}>
+        <Header title="Create a trip" onBack={() => setScreen('home')} />
+        <ScrollView contentContainerStyle={styles.panel}>
+          <Text style={styles.label}>Trip name</Text>
+          <TextInput style={styles.input} value={tripName} onChangeText={setTripName} />
+          <Text style={styles.label}>Destination</Text>
+          <TextInput style={styles.input} value={destination} onChangeText={setDestination} />
+          {destinationSuggestions.map((suggestion) => (
+            <Pressable key={`${suggestion.lat}-${suggestion.lon}`} style={styles.suggestion} onPress={() => selectDestination(suggestion)}>
+              <Text style={styles.suggestionText}>{suggestion.display_name}</Text>
+            </Pressable>
+          ))}
+          <PrimaryButton title="Look up destination" onPress={lookUpDestination} />
+          <Text style={styles.label}>Destination latitude</Text>
+          <TextInput style={styles.input} value={lat} onChangeText={setLat} keyboardType="decimal-pad" />
+          <Text style={styles.label}>Destination longitude</Text>
+          <TextInput style={styles.input} value={lng} onChangeText={setLng} keyboardType="decimal-pad" />
+          <Text style={styles.note}>Route mode: Flexible — each car may take a different route.</Text>
+          <PrimaryButton title="Create trip" onPress={createTrip} />
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
+  if (screen === 'invite') {
+    return <SafeAreaView style={styles.container}><Header title="Join a trip" onBack={() => setScreen('home')} /><View style={styles.panel}><Text style={styles.label}>Invitation code</Text><TextInput autoCapitalize="none" style={styles.input} value={inviteCode} onChangeText={setInviteCode} placeholder="Paste invitation code" /><PrimaryButton title="Join trip" onPress={acceptInvite} /></View></SafeAreaView>;
+  }
+
+  if (screen === 'trip' && selectedTrip) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <Header title={selectedTrip.name} onBack={() => setScreen('home')} />
+        {activeTripTab === 'overview' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
+          <PrimaryButton title="Invite people" onPress={invitePeople} />
+          <Text style={styles.eyebrow}>DESTINATION</Text>
+          <Text style={styles.heading}>{selectedTrip.destination_name}</Text>
+          <MapView
+            ref={mapRef}
+            style={styles.map}
+            initialRegion={{
+              latitude: selectedTrip.destination_lat,
+              longitude: selectedTrip.destination_lng,
+              latitudeDelta: 0.08,
+              longitudeDelta: 0.08,
+            }}
+            showsUserLocation={Boolean(currentLocation)}
+          >
+            <Marker
+              coordinate={{ latitude: selectedTrip.destination_lat, longitude: selectedTrip.destination_lng }}
+              title={selectedTrip.destination_name}
+              pinColor="#DD6B20"
+            />
+            {selectedTrip.vehicles.filter((vehicle: any) => vehicle.location).map((vehicle: any) => (
+              <Marker
+                key={vehicle.vehicle_id}
+                coordinate={{ latitude: vehicle.location.latitude, longitude: vehicle.location.longitude }}
+                title={vehicle.name}
+                description="Latest shared location"
+                pinColor="#2F855A"
+              />
+            ))}
+          </MapView>
+          <PrimaryButton title="Show destination" onPress={showDestination} />
+          <Text style={styles.sectionTitle}>Location sharing</Text>
+          <Text style={styles.note}>Your location stays on this device until you turn on live sharing.</Text>
+          <PrimaryButton title={currentLocation ? 'Refresh current location' : 'Enable location access'} onPress={getCurrentLocation} />
+          {currentLocation && (
+            <Text style={styles.note}>
+              Current location: {currentLocation.latitude.toFixed(5)}, {currentLocation.longitude.toFixed(5)}
+            </Text>
+          )}
+          <PrimaryButton
+            title={isSharingLocation ? 'Stop live sharing' : 'Start live sharing'}
+            onPress={isSharingLocation ? stopLocationSharing : startLocationSharing}
+          />
+          <Text style={styles.note}>{isSharingLocation ? 'Sharing updates while the app is open.' : 'Live sharing is off.'}</Text>
+          <Text style={styles.sectionTitle}>Vehicles ({selectedTrip.vehicles.length})</Text>
+          {selectedTrip.vehicles.map((vehicle: any) => (
+            <View style={styles.vehicle} key={vehicle.vehicle_id}>
+                <Text style={styles.vehicleIcon}>🚙</Text>
+              <View style={{flex: 1}}>
+                <Text style={styles.vehicleName}>{vehicle.name}</Text>
+                {(vehicle.sharing_user_id === userId || selectedTrip.members.find((member: any) => member.user_id === userId)?.role !== 'member') && (
+                  <View style={styles.vehicleActions}>
+                    <Pressable onPress={() => renameVehicle(vehicle)}><Text style={styles.rename}>Rename</Text></Pressable>
+                    <Pressable onPress={() => deleteVehicle(vehicle)}><Text style={styles.delete}>Delete</Text></Pressable>
+                  </View>
+                )}
+                <Text style={styles.note}>
+                  Status: {isSharingLocation && vehicle.sharing_user_id === userId ? 'sharing live location' : vehicle.status}
+                </Text>
+                {vehicle.location && (
+                  <Text style={styles.note}>
+                    Latest shared location: {vehicle.location.latitude.toFixed(5)}, {vehicle.location.longitude.toFixed(5)}
+                  </Text>
+                )}
+              </View>
+            </View>
+          ))}
+          <PrimaryButton title="Add vehicle" onPress={addVehicle} />
+          <Text style={styles.sectionTitle}>Trip members ({selectedTrip.members.length})</Text>
+          {selectedTrip.members.map((member: any) => (
+            <Text key={member.user_id} style={styles.member}>• {member.display_name} — {member.role}</Text>
+          ))}
+        </ScrollView>}
+        {activeTripTab === 'chat' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
+          <Text style={styles.heading}>Trip chat</Text>
+          <Text style={styles.note}>Discuss stops, timing, and anything the group needs.</Text>
+          {messages.length === 0 && <Text style={styles.note}>No messages yet. Start the conversation.</Text>}
+          {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text><Text>{message.body}</Text></View>)}
+          <TextInput style={styles.input} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
+          <PrimaryButton title="Send" onPress={sendMessage} />
+        </ScrollView>}
+        {activeTripTab === 'stops' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
+          <Text style={styles.heading}>Stops & food</Text>
+          <Text style={styles.note}>Add an idea for the group, then vote. Everyone in the trip sees the same list.</Text>
+          <TextInput style={styles.input} value={stopTitle} onChangeText={setStopTitle} placeholder="Example: Tacos near Asheville" />
+          <View style={styles.categoryRow}>
+            <CategoryButton label="Food" active={stopCategory === 'food'} onPress={() => setStopCategory('food')} />
+            <CategoryButton label="Break" active={stopCategory === 'break'} onPress={() => setStopCategory('break')} />
+            <CategoryButton label="Sight" active={stopCategory === 'sight'} onPress={() => setStopCategory('sight')} />
+          </View>
+          <PrimaryButton title="Suggest this stop" onPress={createStopProposal} />
+          <Text style={styles.sectionTitle}>Group ideas</Text>
+          {stopProposals.length === 0 && <Text style={styles.note}>No suggestions yet. Add the first one above.</Text>}
+          {stopProposals.map((proposal) => <View key={proposal.proposal_id} style={styles.proposal}>
+            <Text style={styles.vehicleName}>{proposal.title}</Text>
+            <Text style={styles.note}>{proposal.category} · suggested by {proposal.display_name}</Text>
+            <View style={styles.voteRow}>
+              <VoteButton label={`Yes ${proposal.yes_count}`} active={proposal.my_vote === 'yes'} onPress={() => voteOnStop(proposal, 'yes')} />
+              <VoteButton label={`No ${proposal.no_count}`} active={proposal.my_vote === 'no'} onPress={() => voteOnStop(proposal, 'no')} />
+            </View>
+          </View>)}
+        </ScrollView>}
+        {activeTripTab === 'plans' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
+          <Text style={styles.heading}>Plans</Text>
+          <View style={styles.categoryRow}>
+            <CategoryButton label="Itinerary" active={plansTab === 'itinerary'} onPress={() => { setPlansTab('itinerary'); loadPlans(); }} />
+            <CategoryButton label="Packing" active={plansTab === 'packing'} onPress={() => { setPlansTab('packing'); loadPackingItems(); }} />
+          </View>
+          {plansTab === 'itinerary' && <>
+            <Text style={styles.note}>Add activities, meet-up times, or anything the group plans to do.</Text>
+            <TextInput style={styles.input} value={planTitle} onChangeText={setPlanTitle} placeholder="Example: Meet at the hotel at 6 PM" />
+            <TextInput style={styles.input} value={planDetails} onChangeText={setPlanDetails} placeholder="Optional details" multiline />
+            <PrimaryButton title="Add to itinerary" onPress={createPlan} />
+            {plans.length === 0 && <Text style={styles.note}>No plans yet. Add the first activity above.</Text>}
+            {plans.map((plan) => <View key={plan.plan_id} style={styles.proposal}><Text style={styles.vehicleName}>{plan.title}</Text>{plan.details && <Text>{plan.details}</Text>}<Text style={styles.note}>Added by {plan.display_name}</Text></View>)}
+          </>}
+          {plansTab === 'packing' && <>
+            <Text style={styles.note}>Use one shared checklist so nothing is forgotten.</Text>
+            <TextInput style={styles.input} value={packingTitle} onChangeText={setPackingTitle} placeholder="Example: Phone charger" />
+            <PrimaryButton title="Add packing item" onPress={createPackingItem} />
+            {packingItems.length === 0 && <Text style={styles.note}>No items yet. Add what the group needs.</Text>}
+            {packingItems.map((item) => <Pressable key={item.packing_item_id} style={styles.packingItem} onPress={() => togglePackingItem(item)}><Text style={styles.checkmark}>{item.is_packed ? '✓' : '○'}</Text><View style={{ flex: 1 }}><Text style={[styles.vehicleName, item.is_packed && styles.packedText]}>{item.title}{item.quantity > 1 ? ` ×${item.quantity}` : ''}</Text>{item.assigned_to && <Text style={styles.note}>{item.assigned_to}</Text>}</View></Pressable>)}
+          </>}
+        </ScrollView>}
+        {activeTripTab === 'expenses' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
+          <Text style={styles.heading}>Expenses</Text>
+          <Text style={styles.note}>Every new expense is split equally among all current trip members, like a simple Splitwise group.</Text>
+          <TextInput style={styles.input} value={expenseDescription} onChangeText={setExpenseDescription} placeholder="What did you pay for?" />
+          <TextInput style={styles.input} value={expenseAmount} onChangeText={setExpenseAmount} placeholder="Amount, e.g. 24.50" keyboardType="decimal-pad" />
+          <PrimaryButton title="Add and split expense" onPress={createExpense} />
+          <Text style={styles.sectionTitle}>Balances</Text>
+          {!expenseSummary && <Text style={styles.note}>Loading balances…</Text>}
+          {expenseSummary?.balances.map((balance) => <Text key={balance.user_id} style={styles.member}>• {balance.display_name}: {formatMoney(balance.amount_cents)} {balance.amount_cents >= 0 ? 'to receive' : 'to pay'}</Text>)}
+          <Text style={styles.sectionTitle}>Recent expenses</Text>
+          {expenseSummary?.expenses.length === 0 && <Text style={styles.note}>No expenses yet.</Text>}
+          {expenseSummary?.expenses.map((expense) => <View key={expense.expense_id} style={styles.proposal}><Text style={styles.vehicleName}>{expense.description} · {formatMoney(expense.amount_cents)}</Text><Text style={styles.note}>Paid by {expense.paid_by} · Your share {formatMoney(expense.your_share_cents)}</Text></View>)}
+        </ScrollView>}
+        {activeTripTab === 'memories' && <TripSection title="Memories" description="Trip photos and shared highlights will appear here." />}
+        <View style={styles.bottomNavigation}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabBar}>
+            <TripTab label="Overview" active={activeTripTab === 'overview'} onPress={() => setActiveTripTab('overview')} />
+            <TripTab label="Stops" active={activeTripTab === 'stops'} onPress={() => { setActiveTripTab('stops'); loadStopProposals(); }} />
+            <TripTab label="Chat" active={activeTripTab === 'chat'} onPress={() => { setActiveTripTab('chat'); loadMessages(); }} />
+            <TripTab label="Plans" active={activeTripTab === 'plans'} onPress={() => { setActiveTripTab('plans'); loadPlans(); }} />
+            <TripTab label="Expenses" active={activeTripTab === 'expenses'} onPress={() => { setActiveTripTab('expenses'); loadExpenses(); }} />
+            <TripTab label="Memories" active={activeTripTab === 'memories'} onPress={() => setActiveTripTab('memories')} />
+          </ScrollView>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.homeHeader}>
+        <Text style={styles.logo}>RoadSync</Text>
+        <Text style={styles.subtitle}>Your group, one journey.</Text>
+      </View>
+      <View style={styles.panel}>
+      <PrimaryButton title="+ Create a trip" onPress={() => setScreen('create')} />
+        <PrimaryButton title="Join with invitation" onPress={() => setScreen('invite')} />
+        <Text style={styles.sectionTitle}>Your trips</Text>
+        {loading ? <ActivityIndicator /> : (
+          <FlatList
+            data={trips}
+            keyExtractor={(item) => item.trip_id}
+            ListEmptyComponent={<Text style={styles.note}>No trips yet. Create your first road trip.</Text>}
+            renderItem={({item}) => (
+              <Pressable style={styles.tripCard} onPress={() => loadTrip(item.trip_id)}>
+                <Text style={styles.tripName}>{item.name}</Text>
+                <Text style={styles.note}>{item.destination_name} · {item.status}</Text>
+              </Pressable>
+            )}
+          />
+        )}
+      </View>
+    </SafeAreaView>
+  );
+}
+
+function Header({title, onBack}: {title: string; onBack: () => void}) {
+  return (
+    <View style={styles.header}>
+      <Pressable onPress={onBack}><Text style={styles.back}>‹ Back</Text></Pressable>
+      <Text style={styles.headerTitle}>{title}</Text>
+    </View>
+  );
+}
+
+function PrimaryButton({title, onPress}: {title: string; onPress: () => void}) {
+  return <Pressable style={styles.button} onPress={onPress}><Text style={styles.buttonText}>{title}</Text></Pressable>;
+}
+
+function TripTab({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
+  return <Pressable style={[styles.tab, active && styles.activeTab]} onPress={onPress}><Text style={[styles.tabText, active && styles.activeTabText]}>{label}</Text></Pressable>;
+}
+
+function TripSection({title, description}: {title: string; description: string}) {
+  return <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}><Text style={styles.heading}>{title}</Text><Text style={styles.note}>{description}</Text></ScrollView>;
+}
+
+function CategoryButton({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
+  return <Pressable style={[styles.categoryButton, active && styles.categoryButtonActive]} onPress={onPress}><Text style={[styles.categoryText, active && styles.categoryTextActive]}>{label}</Text></Pressable>;
+}
+
+function VoteButton({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
+  return <Pressable style={[styles.voteButton, active && styles.voteButtonActive]} onPress={onPress}><Text style={[styles.voteText, active && styles.voteTextActive]}>{label}</Text></Pressable>;
+}
+
+function formatMoney(amountCents: number) {
+  return `$${(Math.abs(amountCents) / 100).toFixed(2)}`;
+}
+
+const styles = StyleSheet.create({
+  container: {flex: 1, backgroundColor: '#F4F7FB'},
+  hero: {padding: 32, paddingTop: 70},
+  homeHeader: {padding: 28, paddingTop: 45},
+  logo: {fontSize: 34, fontWeight: '800', color: '#173B64'},
+  subtitle: {fontSize: 15, color: '#66758A', marginTop: 6},
+  panel: {backgroundColor: '#FFFFFF', margin: 18, padding: 20, borderRadius: 18, gap: 13},
+  tripScroll: {flex: 1},
+  bottomNavigation: {backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#D8E0EA', paddingTop: 10, paddingBottom: 12},
+  tabBar: {paddingHorizontal: 14, gap: 8},
+  tab: {paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18, backgroundColor: '#E7EEF6'},
+  activeTab: {backgroundColor: '#1769AA'},
+  tabText: {fontWeight: '700', color: '#4A5B70'},
+  activeTabText: {color: '#FFFFFF'},
+  heading: {fontSize: 24, fontWeight: '700', color: '#172B4D'},
+  label: {fontWeight: '600', color: '#33445E'},
+  input: {borderWidth: 1, borderColor: '#D8E0EA', borderRadius: 10, padding: 13, color: '#172B4D'},
+  suggestion: {padding: 11, borderRadius: 10, backgroundColor: '#F4F7FB'},
+  suggestionText: {color: '#33445E'},
+  button: {backgroundColor: '#1769AA', borderRadius: 12, padding: 15, alignItems: 'center', marginVertical: 5},
+  buttonText: {color: '#FFFFFF', fontWeight: '700', fontSize: 16},
+  note: {fontSize: 12, color: '#718096', lineHeight: 18},
+  sectionTitle: {fontSize: 18, fontWeight: '700', color: '#172B4D', marginTop: 12},
+  tripCard: {padding: 15, borderRadius: 12, backgroundColor: '#F4F7FB', marginVertical: 5},
+  tripName: {fontSize: 16, fontWeight: '700', color: '#173B64'},
+  header: {padding: 18, flexDirection: 'row', alignItems: 'center', gap: 18},
+  back: {fontSize: 17, color: '#1769AA'},
+  headerTitle: {fontSize: 20, fontWeight: '700', color: '#173B64', flex: 1},
+  eyebrow: {fontSize: 11, letterSpacing: 1.5, color: '#718096', fontWeight: '700'},
+  map: {height: 240, borderRadius: 14},
+  vehicle: {flexDirection: 'row', alignItems: 'center', padding: 13, backgroundColor: '#F4F7FB', borderRadius: 12, gap: 12},
+  vehicleIcon: {fontSize: 26},
+  vehicleName: {fontWeight: '700', color: '#173B64'},
+  rename: {color: '#1769AA', fontWeight: '600', marginTop: 4},
+  delete: {color: '#C53030', fontWeight: '600', marginTop: 4},
+  vehicleActions: {flexDirection: 'row', gap: 16},
+  message: {padding: 12, borderRadius: 10, backgroundColor: '#F4F7FB', gap: 4},
+  categoryRow: {flexDirection: 'row', gap: 8},
+  categoryButton: {flex: 1, borderWidth: 1, borderColor: '#D8E0EA', borderRadius: 10, paddingVertical: 10, alignItems: 'center'},
+  categoryButtonActive: {backgroundColor: '#E2F0FC', borderColor: '#1769AA'},
+  categoryText: {fontWeight: '600', color: '#4A5B70'},
+  categoryTextActive: {color: '#1769AA'},
+  proposal: {padding: 13, borderRadius: 12, backgroundColor: '#F4F7FB', gap: 6},
+  packingItem: {flexDirection: 'row', alignItems: 'center', padding: 13, borderRadius: 12, backgroundColor: '#F4F7FB', gap: 10},
+  checkmark: {fontSize: 22, color: '#1769AA'},
+  packedText: {textDecorationLine: 'line-through', color: '#718096'},
+  voteRow: {flexDirection: 'row', gap: 8},
+  voteButton: {paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9, backgroundColor: '#E7EEF6'},
+  voteButtonActive: {backgroundColor: '#1769AA'},
+  voteText: {fontWeight: '700', color: '#4A5B70'},
+  voteTextActive: {color: '#FFFFFF'},
+  member: {color: '#33445E', paddingVertical: 3}
+});

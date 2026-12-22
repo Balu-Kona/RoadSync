@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "RoadSync",
+    "slug": "roadsync",
+    "scheme": "roadsync",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "RoadSync uses your location to coordinate your group's trip.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "RoadSync shares your vehicle location during an active trip when you enable sharing."
+      }
+    },
+    "android": {
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION"
+      ]
+    },
+    "plugins": [
+      "expo-status-bar"
+    ]
+  }
+}
