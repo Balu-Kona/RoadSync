@@ -22,7 +22,14 @@
       ]
     },
     "plugins": [
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow RoadSync to access photos so you can add them to your trip album."
+        }
+      ]
     ]
   }
 }

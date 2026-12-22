@@ -14,6 +14,10 @@ class UserOut(BaseModel):
 class UserUpdate(BaseModel):
     display_name: str = Field(min_length=1, max_length=100)
 
+class PushTokenUpsert(BaseModel):
+    token: str = Field(min_length=1, max_length=255)
+    platform: str = Field(min_length=1, max_length=20)
+
 class DestinationIn(BaseModel):
     name: str
     latitude: float = Field(ge=-90, le=90)

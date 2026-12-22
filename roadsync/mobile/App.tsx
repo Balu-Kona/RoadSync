@@ -1,12 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as Location from 'expo-location';
+import * as Notifications from 'expo-notifications';
+import * as ImagePicker from 'expo-image-picker';
+import Constants from 'expo-constants';
 import MapView, { Marker } from 'react-native-maps';
 import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword } from 'firebase/auth';
 import { auth } from './firebase';
 import {
   SafeAreaView, View, Text, TextInput, Pressable, FlatList, Share,
-  ActivityIndicator, Alert, StyleSheet, ScrollView, Linking
+  ActivityIndicator, Alert, StyleSheet, ScrollView, Linking, Platform, Image
 } from 'react-native';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 const API = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -38,6 +50,7 @@ type TripPreference = { user_id: string; display_name: string; travel_group: str
 type PlaceSuggestion = { place_id: string; name: string; address: string; type: string; rating: number | null; maps_url: string | null };
 type SuggestionsResult = { ready: boolean; reason?: string; yes_votes?: number; required_yes?: number; votes_received?: number; member_count: number; preferences_received?: number; places: PlaceSuggestion[] };
 type TripPoll = { poll_id: string; question: string; category: string; display_name: string; my_option_id: string | null; options: { option_id: string; label: string; vote_count: number }[] };
+type TripPhoto = { photo_id: string; caption: string | null; content_type: string; display_name: string; created_at: string; url: string | null };
 
 export default function App() {
   const [screen, setScreen] = useState<'home'|'create'|'trip'|'invite'>('home');
@@ -57,6 +70,10 @@ export default function App() {
   const [inviteCode, setInviteCode] = useState('');
   const [messages, setMessages] = useState<any[]>([]);
   const [messageBody, setMessageBody] = useState('');
+  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
+  const [tripPhotos, setTripPhotos] = useState<TripPhoto[]>([]);
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [stopProposals, setStopProposals] = useState<StopProposal[]>([]);
   const [stopTitle, setStopTitle] = useState('');
   const [stopCategory, setStopCategory] = useState('food');
@@ -87,6 +104,8 @@ export default function App() {
   const [isSharingLocation, setIsSharingLocation] = useState(false);
   const locationSubscription = useRef<Location.LocationSubscription | null>(null);
   const mapRef = useRef<MapView | null>(null);
+  const seenMessageIds = useRef(new Set<string>());
+  const hasLoadedMessages = useRef(false);
 
   async function request(path: string, method = 'GET', body?: unknown) {
     const firebaseUser = auth.currentUser;
@@ -143,6 +162,20 @@ export default function App() {
       } : trip);
       Alert.alert('Name saved', 'Your trip member name has been updated.');
     } catch (error: any) { Alert.alert('Could not save name', error.message); }
+  }
+
+  async function registerPushToken() {
+    const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+    if (!projectId || Platform.OS === 'web') return;
+    try {
+      const existingPermission = await Notifications.getPermissionsAsync();
+      const permission = existingPermission.status === 'granted'
+        ? existingPermission
+        : await Notifications.requestPermissionsAsync();
+      if (permission.status !== 'granted') return;
+      const token = await Notifications.getExpoPushTokenAsync({ projectId });
+      await request('/v1/users/me/push-token', 'PUT', { token: token.data, platform: Platform.OS });
+    } catch {}
   }
 
   async function loadTrips() {
@@ -260,10 +293,22 @@ export default function App() {
     } catch (error: any) { Alert.alert('Could not join trip', error.message); }
   }
 
-  async function loadMessages() {
+  async function loadMessages(quiet = false) {
     if (!selectedTrip) return;
-    try { setMessages(await request(`/v1/trips/${selectedTrip.trip_id}/messages`)); }
-    catch (error: any) { Alert.alert('Could not load chat', error.message); }
+    try {
+      const loadedMessages = await request(`/v1/trips/${selectedTrip.trip_id}/messages`);
+      const isInitialLoad = !hasLoadedMessages.current;
+      const newMessages = isInitialLoad ? [] : loadedMessages.filter((message: any) =>
+        !seenMessageIds.current.has(message.message_id) && message.user_id !== userId
+      );
+      loadedMessages.forEach((message: any) => seenMessageIds.current.add(message.message_id));
+      hasLoadedMessages.current = true;
+      setMessages(loadedMessages);
+      if (activeTripTab === 'chat') setUnreadMessageCount(0);
+      else if (newMessages.length) setUnreadMessageCount((count) => count + newMessages.length);
+    } catch (error: any) {
+      if (!quiet) Alert.alert('Could not load chat', error.message);
+    }
   }
 
   async function sendMessage() {
@@ -438,6 +483,49 @@ export default function App() {
     } catch (error: any) { Alert.alert('Could not save poll response', error.message); }
   }
 
+  async function loadTripPhotos() {
+    if (!selectedTrip) return;
+    try { setTripPhotos(await request(`/v1/trips/${selectedTrip.trip_id}/photos`)); }
+    catch (error: any) { Alert.alert('Could not load album', error.message); }
+  }
+
+  async function chooseAndUploadPhoto() {
+    if (!selectedTrip) return;
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (permission.status !== 'granted') {
+      Alert.alert('Photo access needed', 'Allow photo access to add a memory to this trip.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
+    if (result.canceled || !result.assets[0]) return;
+    const asset = result.assets[0];
+    setUploadingPhoto(true);
+    try {
+      const firebaseUser = auth.currentUser;
+      if (!firebaseUser) throw new Error('Your sign-in session has expired. Please sign in again.');
+      const formData = new FormData();
+      formData.append('photo', {
+        uri: asset.uri,
+        type: asset.mimeType || 'image/jpeg',
+        name: asset.fileName || `roadsync-memory-${Date.now()}.jpg`,
+      } as any);
+      formData.append('caption', photoCaption.trim());
+      const response = await fetch(`${API}/v1/trips/${selectedTrip.trip_id}/photos`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${await firebaseUser.getIdToken()}` },
+        body: formData,
+      });
+      const uploadedPhoto = await response.json();
+      if (!response.ok) throw new Error(uploadedPhoto.detail || 'Could not upload photo');
+      setTripPhotos((photos) => [uploadedPhoto, ...photos]);
+      setPhotoCaption('');
+    } catch (error: any) {
+      Alert.alert('Could not add photo', error.message);
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
+
   async function getCurrentLocation() {
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
@@ -508,6 +596,10 @@ export default function App() {
     if (userId) loadTrips();
   }, [userId]);
 
+  useEffect(() => {
+    if (userId) registerPushToken();
+  }, [userId]);
+
   useEffect(() => onAuthStateChanged(auth, (firebaseUser: any) => {
     if (firebaseUser) bootstrapFirebaseUser(firebaseUser, displayName).catch(() => setUserId(null));
   }), []);
@@ -532,8 +624,36 @@ export default function App() {
   useEffect(() => () => stopLocationSharing(), []);
 
   useEffect(() => {
+    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      const tripId = response.notification.request.content.data?.trip_id;
+      if (typeof tripId === 'string') {
+        setActiveTripTab('chat');
+        loadTrip(tripId);
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    seenMessageIds.current.clear();
+    hasLoadedMessages.current = false;
+    setUnreadMessageCount(0);
+  }, [selectedTrip?.trip_id]);
+
+  useEffect(() => {
+    if (activeTripTab === 'chat') setUnreadMessageCount(0);
+  }, [activeTripTab]);
+
+  useEffect(() => {
     if (screen !== 'trip' || !selectedTrip) return;
     const refreshTimer = setInterval(() => loadTrip(selectedTrip.trip_id), 10000);
+    return () => clearInterval(refreshTimer);
+  }, [screen, selectedTrip?.trip_id]);
+
+  useEffect(() => {
+    if (screen !== 'trip' || !selectedTrip) return;
+    loadMessages(true);
+    const refreshTimer = setInterval(() => loadMessages(true), 10000);
     return () => clearInterval(refreshTimer);
   }, [screen, selectedTrip?.trip_id]);
 
@@ -808,16 +928,28 @@ export default function App() {
           {expenseSummary?.expenses.length === 0 && <Text style={styles.note}>No expenses yet.</Text>}
           {expenseSummary?.expenses.map((expense) => <View key={expense.expense_id} style={styles.proposal}><Text style={styles.vehicleName}>{expense.description} · {formatMoney(expense.amount_cents)}</Text><Text style={styles.note}>Paid by {expense.paid_by} · Your share {formatMoney(expense.your_share_cents)}</Text></View>)}
         </ScrollView>}
-        {activeTripTab === 'memories' && <TripSection title="Memories" description="Trip photos and shared highlights will appear here." />}
+        {activeTripTab === 'memories' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
+          <Text style={styles.heading}>Memories</Text>
+          <Text style={styles.note}>Add photos for the whole trip. Only current trip members can open this album.</Text>
+          <TextInput style={styles.input} value={photoCaption} onChangeText={setPhotoCaption} placeholder="Optional caption" maxLength={300} />
+          <PrimaryButton title={uploadingPhoto ? 'Uploading photo…' : 'Choose and upload photo'} onPress={chooseAndUploadPhoto} />
+          {uploadingPhoto && <ActivityIndicator />}
+          {tripPhotos.length === 0 && <Text style={styles.note}>No photos yet. Add the first trip memory.</Text>}
+          {tripPhotos.map((photo) => <View key={photo.photo_id} style={styles.photoCard}>
+            {photo.url ? <Image source={{ uri: photo.url }} style={styles.tripPhoto} resizeMode="cover" /> : <Text style={styles.note}>Photo preview is temporarily unavailable.</Text>}
+            <Text style={styles.vehicleName}>{photo.caption || 'Trip memory'}</Text>
+            <Text style={styles.note}>Added by {photo.display_name}</Text>
+          </View>)}
+        </ScrollView>}
         <View style={styles.bottomNavigation}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabBar}>
             <TripTab label="Overview" active={activeTripTab === 'overview'} onPress={() => setActiveTripTab('overview')} />
             <TripTab label="Stops" active={activeTripTab === 'stops'} onPress={() => { setActiveTripTab('stops'); loadStopProposals(); loadPolls(); }} />
             <TripTab label="Ideas" active={activeTripTab === 'suggestions'} onPress={() => { setActiveTripTab('suggestions'); loadTripPreferences(); loadStopProposals(); }} />
-            <TripTab label="Chat" active={activeTripTab === 'chat'} onPress={() => { setActiveTripTab('chat'); loadMessages(); }} />
+            <TripTab label={unreadMessageCount ? `Chat (${unreadMessageCount})` : 'Chat'} active={activeTripTab === 'chat'} onPress={() => { setActiveTripTab('chat'); loadMessages(); }} />
             <TripTab label="Plans" active={activeTripTab === 'plans'} onPress={() => { setActiveTripTab('plans'); loadPlans(); }} />
             <TripTab label="Expenses" active={activeTripTab === 'expenses'} onPress={() => { setActiveTripTab('expenses'); loadExpenses(); }} />
-            <TripTab label="Memories" active={activeTripTab === 'memories'} onPress={() => setActiveTripTab('memories')} />
+            <TripTab label="Memories" active={activeTripTab === 'memories'} onPress={() => { setActiveTripTab('memories'); loadTripPhotos(); }} />
           </ScrollView>
         </View>
       </SafeAreaView>
@@ -929,6 +1061,8 @@ const styles = StyleSheet.create({
   delete: {color: '#C53030', fontWeight: '600', marginTop: 4},
   vehicleActions: {flexDirection: 'row', gap: 16},
   message: {padding: 12, borderRadius: 10, backgroundColor: '#F4F7FB', gap: 4},
+  photoCard: {padding: 12, borderRadius: 12, backgroundColor: '#F4F7FB', gap: 7},
+  tripPhoto: {width: '100%', height: 220, borderRadius: 10, backgroundColor: '#D8E0EA'},
   categoryRow: {flexDirection: 'row', gap: 8},
   assigneeRow: {gap: 8, paddingVertical: 2},
   assigneeChip: {paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: '#D8E0EA', borderRadius: 16},

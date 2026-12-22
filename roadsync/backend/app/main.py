@@ -4,16 +4,16 @@ import math
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 import httpx
-from fastapi import FastAPI, Depends, Header, HTTPException
+from fastapi import FastAPI, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
 from app.database import get_db
-from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
-from app.schemas import DevUserCreate, UserOut, UserUpdate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate, TripPreferenceUpsert, PollCreate, PollResponseCreate
+from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripPhoto, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
+from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate, TripPreferenceUpsert, PollCreate, PollResponseCreate
 from app.deps import current_user_id, require_member
 from app.config import settings
-from app.firebase_auth import verify_id_token
+from app.firebase_auth import get_storage_bucket, verify_id_token
 
 app = FastAPI(title="RoadSync API", version="0.1.0", description="RoadSync group travel coordination API")
 logger = logging.getLogger(__name__)
@@ -66,6 +66,21 @@ def update_current_user(payload: UserUpdate, user_id: UUID = Depends(current_use
     db.commit()
     db.refresh(user)
     return {"user_id": user.id, "display_name": user.display_name, "email": user.email}
+
+@app.put("/v1/users/me/push-token")
+def upsert_push_token(payload: PushTokenUpsert, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    token = payload.token.strip()
+    platform = payload.platform.strip().lower()
+    if not token or platform not in ("ios", "android"):
+        raise HTTPException(422, "A valid iOS or Android push token is required")
+    device_token = db.execute(select(DevicePushToken).where(DevicePushToken.token == token)).scalar_one_or_none()
+    if device_token:
+        device_token.user_id = user_id
+        device_token.platform = platform
+    else:
+        db.add(DevicePushToken(user_id=user_id, token=token, platform=platform))
+    db.commit()
+    return {"registered": True}
 
 @app.post("/v1/trips", response_model=TripOut)
 def create_trip(payload: TripCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
@@ -145,14 +160,110 @@ def location_out(location):
 @app.get("/v1/trips/{trip_id}/messages")
 def list_messages(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
-    return [{"message_id": str(message.id), "body": message.body, "display_name": user.display_name, "created_at": message.created_at} for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
+    return [{"message_id": str(message.id), "user_id": str(message.user_id), "body": message.body, "display_name": user.display_name, "created_at": message.created_at} for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
+
+def send_trip_push_notifications(db: Session, trip_id: UUID, sender_id: UUID, title: str, body: str, data: dict[str, str]):
+    tokens = db.execute(
+        select(DevicePushToken.token)
+        .join(TripMember, TripMember.user_id == DevicePushToken.user_id)
+        .where(TripMember.trip_id == trip_id, DevicePushToken.user_id != sender_id)
+    ).scalars().all()
+    messages = [{
+        "to": token,
+        "sound": "default",
+        "title": title,
+        "body": body[:180],
+        "data": data,
+    } for token in set(tokens)]
+    if not messages:
+        return
+    try:
+        response = httpx.post("https://exp.host/--/api/v2/push/send", json=messages, timeout=10)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        logger.exception("Expo push notification delivery failed")
 
 @app.post("/v1/trips/{trip_id}/messages")
 def create_message(trip_id: UUID, payload: MessageCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
     message = TripMessage(trip_id=trip_id, user_id=user_id, body=payload.body)
     db.add(message); db.commit()
+    sender = db.get(User, user_id)
+    send_trip_push_notifications(
+        db, trip_id, user_id, f"{sender.display_name} in RoadSync", message.body,
+        {"trip_id": str(trip_id), "screen": "chat"},
+    )
     return {"message_id": str(message.id), "body": message.body}
+
+def photo_out(photo: TripPhoto, uploader: User):
+    try:
+        url = get_storage_bucket().blob(photo.storage_path).generate_signed_url(
+            version="v4", expiration=timedelta(hours=1), method="GET"
+        )
+    except Exception:
+        logger.exception("Could not create a signed URL for trip photo")
+        url = None
+    return {
+        "photo_id": str(photo.id),
+        "caption": photo.caption,
+        "content_type": photo.content_type,
+        "display_name": uploader.display_name,
+        "created_at": photo.created_at,
+        "url": url,
+    }
+
+@app.get("/v1/trips/{trip_id}/photos")
+def list_trip_photos(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    rows = db.execute(
+        select(TripPhoto, User)
+        .join(User, User.id == TripPhoto.uploader_id)
+        .where(TripPhoto.trip_id == trip_id)
+        .order_by(TripPhoto.created_at.desc())
+    ).all()
+    return [photo_out(photo, uploader) for photo, uploader in rows]
+
+@app.post("/v1/trips/{trip_id}/photos")
+async def upload_trip_photo(
+    trip_id: UUID,
+    photo: UploadFile = File(...),
+    caption: str = Form(default=""),
+    user_id: UUID = Depends(current_user_id),
+    db: Session = Depends(get_db),
+):
+    require_member(db, trip_id, user_id)
+    if not photo.content_type or not photo.content_type.startswith("image/"):
+        raise HTTPException(422, "Please choose an image file")
+    clean_caption = caption.strip()
+    if len(clean_caption) > 300:
+        raise HTTPException(422, "Caption must be 300 characters or fewer")
+    image_data = await photo.read(10 * 1024 * 1024 + 1)
+    if len(image_data) > 10 * 1024 * 1024:
+        raise HTTPException(413, "Photos must be 10 MB or smaller")
+    extension = ".jpg"
+    if photo.filename and "." in photo.filename:
+        candidate = "." + photo.filename.rsplit(".", 1)[1].lower()
+        if candidate in (".jpg", ".jpeg", ".png", ".heic", ".webp"):
+            extension = candidate
+    storage_path = f"trip-photos/{trip_id}/{secrets.token_urlsafe(18)}{extension}"
+    try:
+        get_storage_bucket().blob(storage_path).upload_from_string(image_data, content_type=photo.content_type)
+    except RuntimeError as error:
+        raise HTTPException(503, str(error))
+    except Exception:
+        logger.exception("Trip photo upload failed")
+        raise HTTPException(502, "Could not upload photo")
+    trip_photo = TripPhoto(
+        trip_id=trip_id,
+        uploader_id=user_id,
+        storage_path=storage_path,
+        caption=clean_caption or None,
+        content_type=photo.content_type,
+    )
+    db.add(trip_photo)
+    db.commit()
+    db.refresh(trip_photo)
+    return photo_out(trip_photo, db.get(User, user_id))
 
 def stop_proposal_out(proposal, proposer, votes, user_id):
     return {
