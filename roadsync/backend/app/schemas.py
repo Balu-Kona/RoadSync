@@ -18,6 +18,12 @@ class PushTokenUpsert(BaseModel):
     token: str = Field(min_length=1, max_length=255)
     platform: str = Field(min_length=1, max_length=20)
 
+class TripPhotoUpload(BaseModel):
+    data_base64: str = Field(min_length=1, max_length=15_000_000)
+    content_type: str = Field(min_length=1, max_length=100)
+    filename: str | None = Field(default=None, max_length=255)
+    caption: str | None = Field(default=None, max_length=300)
+
 class DestinationIn(BaseModel):
     name: str
     latitude: float = Field(ge=-90, le=90)

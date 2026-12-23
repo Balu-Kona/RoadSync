@@ -1,16 +1,18 @@
 import secrets
 import logging
 import math
+import base64
+import binascii
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 import httpx
-from fastapi import FastAPI, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, Depends, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
 from app.database import get_db
 from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripPhoto, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
-from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate, TripPreferenceUpsert, PollCreate, PollResponseCreate
+from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate, TripPreferenceUpsert, PollCreate, PollResponseCreate
 from app.deps import current_user_id, require_member
 from app.config import settings
 from app.firebase_auth import get_storage_bucket, verify_id_token
@@ -224,30 +226,30 @@ def list_trip_photos(trip_id: UUID, user_id: UUID = Depends(current_user_id), db
     return [photo_out(photo, uploader) for photo, uploader in rows]
 
 @app.post("/v1/trips/{trip_id}/photos")
-async def upload_trip_photo(
+def upload_trip_photo(
     trip_id: UUID,
-    photo: UploadFile = File(...),
-    caption: str = Form(default=""),
+    payload: TripPhotoUpload,
     user_id: UUID = Depends(current_user_id),
     db: Session = Depends(get_db),
 ):
     require_member(db, trip_id, user_id)
-    if not photo.content_type or not photo.content_type.startswith("image/"):
+    content_type = payload.content_type.lower().strip()
+    if content_type not in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
         raise HTTPException(422, "Please choose an image file")
-    clean_caption = caption.strip()
-    if len(clean_caption) > 300:
-        raise HTTPException(422, "Caption must be 300 characters or fewer")
-    image_data = await photo.read(10 * 1024 * 1024 + 1)
+    try:
+        image_data = base64.b64decode(payload.data_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "Photo data is invalid")
     if len(image_data) > 10 * 1024 * 1024:
         raise HTTPException(413, "Photos must be 10 MB or smaller")
     extension = ".jpg"
-    if photo.filename and "." in photo.filename:
-        candidate = "." + photo.filename.rsplit(".", 1)[1].lower()
+    if payload.filename and "." in payload.filename:
+        candidate = "." + payload.filename.rsplit(".", 1)[1].lower()
         if candidate in (".jpg", ".jpeg", ".png", ".heic", ".webp"):
             extension = candidate
     storage_path = f"trip-photos/{trip_id}/{secrets.token_urlsafe(18)}{extension}"
     try:
-        get_storage_bucket().blob(storage_path).upload_from_string(image_data, content_type=photo.content_type)
+        get_storage_bucket().blob(storage_path).upload_from_string(image_data, content_type=content_type)
     except RuntimeError as error:
         raise HTTPException(503, str(error))
     except Exception:
@@ -257,8 +259,8 @@ async def upload_trip_photo(
         trip_id=trip_id,
         uploader_id=user_id,
         storage_path=storage_path,
-        caption=clean_caption or None,
-        content_type=photo.content_type,
+        caption=payload.caption.strip() if payload.caption and payload.caption.strip() else None,
+        content_type=content_type,
     )
     db.add(trip_photo)
     db.commit()

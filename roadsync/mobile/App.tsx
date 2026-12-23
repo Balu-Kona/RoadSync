@@ -496,27 +496,21 @@ export default function App() {
       Alert.alert('Photo access needed', 'Allow photo access to add a memory to this trip.');
       return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7, base64: true });
     if (result.canceled || !result.assets[0]) return;
     const asset = result.assets[0];
+    if (!asset.base64) {
+      Alert.alert('Could not read photo', 'Please choose the photo again.');
+      return;
+    }
     setUploadingPhoto(true);
     try {
-      const firebaseUser = auth.currentUser;
-      if (!firebaseUser) throw new Error('Your sign-in session has expired. Please sign in again.');
-      const formData = new FormData();
-      formData.append('photo', {
-        uri: asset.uri,
-        type: asset.mimeType || 'image/jpeg',
-        name: asset.fileName || `roadsync-memory-${Date.now()}.jpg`,
-      } as any);
-      formData.append('caption', photoCaption.trim());
-      const response = await fetch(`${API}/v1/trips/${selectedTrip.trip_id}/photos`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${await firebaseUser.getIdToken()}` },
-        body: formData,
+      const uploadedPhoto = await request(`/v1/trips/${selectedTrip.trip_id}/photos`, 'POST', {
+        data_base64: asset.base64,
+        content_type: asset.mimeType || 'image/jpeg',
+        filename: asset.fileName || `roadsync-memory-${Date.now()}.jpg`,
+        caption: photoCaption.trim() || null,
       });
-      const uploadedPhoto = await response.json();
-      if (!response.ok) throw new Error(uploadedPhoto.detail || 'Could not upload photo');
       setTripPhotos((photos) => [uploadedPhoto, ...photos]);
       setPhotoCaption('');
     } catch (error: any) {

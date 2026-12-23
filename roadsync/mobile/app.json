@@ -2,23 +2,27 @@
   "expo": {
     "name": "RoadSync",
     "slug": "roadsync",
+    "owner": "bkonatha",
     "scheme": "roadsync",
     "version": "0.1.0",
     "orientation": "portrait",
     "ios": {
+      "bundleIdentifier": "com.bkonatha.roadsync",
       "supportsTablet": true,
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "RoadSync uses your location to coordinate your group's trip.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "RoadSync shares your vehicle location during an active trip when you enable sharing."
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "RoadSync shares your vehicle location during an active trip when you enable sharing.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
       "permissions": [
-        "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION",
-        "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_LOCATION"
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "plugins": [
@@ -30,6 +34,11 @@
           "photosPermission": "Allow RoadSync to access photos so you can add them to your trip album."
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "3a682a6c-cba8-4911-aa22-ca73db47d918"
+      }
+    }
   }
 }
