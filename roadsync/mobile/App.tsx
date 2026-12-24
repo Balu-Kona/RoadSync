@@ -47,16 +47,17 @@ type ExpenseSummary = {
   balances: { user_id: string; display_name: string; amount_cents: number }[];
 };
 type TripPreference = { user_id: string; display_name: string; travel_group: string; pace: string; interests: string[]; food_preferences: string | null; budget: string };
-type PlaceSuggestion = { place_id: string; name: string; address: string; type: string; rating: number | null; maps_url: string | null };
+type PlaceSuggestion = { place_id: string; name: string; address: string; type: string; rating: number | null; maps_url: string | null; drive_miles?: number; drive_minutes?: number; detour_miles?: number; detour_minutes?: number };
 type SuggestionsResult = { ready: boolean; reason?: string; yes_votes?: number; required_yes?: number; votes_received?: number; member_count: number; preferences_received?: number; places: PlaceSuggestion[] };
 type TripPoll = { poll_id: string; question: string; category: string; display_name: string; my_option_id: string | null; options: { option_id: string; label: string; vote_count: number }[] };
 type TripPhoto = { photo_id: string; caption: string | null; content_type: string; display_name: string; created_at: string; url: string | null };
+type VehicleDistance = { from_vehicle_id: string; from_vehicle_name: string; to_vehicle_id: string; to_vehicle_name: string; distance_miles: number; duration_minutes: number };
 
 export default function App() {
   const [screen, setScreen] = useState<'home'|'create'|'trip'|'invite'>('home');
   const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'suggestions'|'chat'|'plans'|'expenses'|'memories'>('overview');
   const [userId, setUserId] = useState<string | null>(null);
-  const [displayName, setDisplayName] = useState('RoadSync User');
+  const [displayName, setDisplayName] = useState('VamoMates User');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -100,6 +101,8 @@ export default function App() {
   const [pollQuestion, setPollQuestion] = useState('Which cuisine should we choose?');
   const [pollOptions, setPollOptions] = useState('Mexican, Indian, Italian');
   const [pollCategory, setPollCategory] = useState('cuisine');
+  const [liveDistances, setLiveDistances] = useState<VehicleDistance[]>([]);
+  const [liveDistanceMessage, setLiveDistanceMessage] = useState('');
   const [currentLocation, setCurrentLocation] = useState<Location.LocationObjectCoords | null>(null);
   const [isSharingLocation, setIsSharingLocation] = useState(false);
   const locationSubscription = useRef<Location.LocationSubscription | null>(null);
@@ -282,7 +285,7 @@ export default function App() {
   async function invitePeople() {
     try {
       const invite = await request(`/v1/trips/${selectedTrip.trip_id}/invitations`, 'POST');
-      await Share.share({ message: `Join my RoadSync trip: ${invite.invitation_link}` });
+      await Share.share({ message: `Join my VamoMates trip: ${invite.invitation_link}` });
     } catch (error: any) { Alert.alert('Could not create invitation', error.message); }
   }
 
@@ -451,6 +454,18 @@ export default function App() {
       const suffix = parameters.length ? `?${parameters.join('&')}` : '';
       setSuggestions(await request(`/v1/trips/${selectedTrip.trip_id}/suggestions${suffix}`));
     } catch (error: any) { Alert.alert('Could not load suggestions', error.message); }
+  }
+
+  async function loadLiveDistances() {
+    if (!selectedTrip) return;
+    try {
+      const result = await request(`/v1/trips/${selectedTrip.trip_id}/live-distances`);
+      setLiveDistances(result.pairs || []);
+      setLiveDistanceMessage(result.message || '');
+    } catch (error: any) {
+      setLiveDistances([]);
+      setLiveDistanceMessage(error.message || 'Driving distance is temporarily unavailable.');
+    }
   }
 
   function toggleSmartFilter(filter: string) {
@@ -646,6 +661,13 @@ export default function App() {
 
   useEffect(() => {
     if (screen !== 'trip' || !selectedTrip) return;
+    loadLiveDistances();
+    const refreshTimer = setInterval(loadLiveDistances, 60000);
+    return () => clearInterval(refreshTimer);
+  }, [screen, selectedTrip?.trip_id]);
+
+  useEffect(() => {
+    if (screen !== 'trip' || !selectedTrip) return;
     loadMessages(true);
     const refreshTimer = setInterval(() => loadMessages(true), 10000);
     return () => clearInterval(refreshTimer);
@@ -665,8 +687,9 @@ export default function App() {
   if (!userId) {
     return (
       <SafeAreaView style={styles.container}>
+        <TravelBackdrop key="auth" scene="random" />
         <View style={styles.hero}>
-          <Text style={styles.logo}>RoadSync</Text>
+          <Text style={styles.logo}>VamoMates</Text>
           <Text style={styles.subtitle}>Travel together. Stay connected.</Text>
         </View>
         <View style={styles.panel}>
@@ -687,6 +710,7 @@ export default function App() {
   if (screen === 'create') {
     return (
       <SafeAreaView style={styles.container}>
+        <TravelBackdrop key="create" scene="random" />
         <Header title="Create a trip" onBack={() => setScreen('home')} />
         <ScrollView contentContainerStyle={styles.panel}>
           <Text style={styles.label}>Trip name</Text>
@@ -711,12 +735,13 @@ export default function App() {
   }
 
   if (screen === 'invite') {
-    return <SafeAreaView style={styles.container}><Header title="Join a trip" onBack={() => setScreen('home')} /><View style={styles.panel}><Text style={styles.label}>Invitation code</Text><TextInput autoCapitalize="none" style={styles.input} value={inviteCode} onChangeText={setInviteCode} placeholder="Paste invitation code" /><PrimaryButton title="Join trip" onPress={acceptInvite} /></View></SafeAreaView>;
+    return <SafeAreaView style={styles.container}><TravelBackdrop key="invite" scene="random" /><Header title="Join a trip" onBack={() => setScreen('home')} /><View style={styles.panel}><Text style={styles.label}>Invitation code</Text><TextInput autoCapitalize="none" style={styles.input} value={inviteCode} onChangeText={setInviteCode} placeholder="Paste invitation code" /><PrimaryButton title="Join trip" onPress={acceptInvite} /></View></SafeAreaView>;
   }
 
   if (screen === 'trip' && selectedTrip) {
     return (
       <SafeAreaView style={styles.container}>
+        <TravelBackdrop key={`trip-${selectedTrip.trip_id}`} scene="random" />
         <Header title={selectedTrip.name} onBack={() => setScreen('home')} />
         {activeTripTab === 'overview' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <PrimaryButton title="Invite people" onPress={invitePeople} />
@@ -749,6 +774,13 @@ export default function App() {
             ))}
           </MapView>
           <PrimaryButton title="Show destination" onPress={showDestination} />
+          <Text style={styles.sectionTitle}>Group drive distance</Text>
+          <Text style={styles.note}>Road miles and driving time refresh about once a minute while vehicles share location.</Text>
+          {liveDistances.map((distance) => <View key={`${distance.from_vehicle_id}-${distance.to_vehicle_id}`} style={styles.distanceCard}>
+            <Text style={styles.vehicleName}>{distance.from_vehicle_name} ↔ {distance.to_vehicle_name}</Text>
+            <Text style={styles.distanceValue}>{distance.distance_miles} mi · {distance.duration_minutes} min by road</Text>
+          </View>)}
+          {!liveDistances.length && <Text style={styles.note}>{liveDistanceMessage || 'Waiting for at least two shared vehicle locations.'}</Text>}
           <Text style={styles.sectionTitle}>Location sharing</Text>
           <Text style={styles.note}>Your location stays on this device until you turn on live sharing.</Text>
           <PrimaryButton title={currentLocation ? 'Refresh current location' : 'Enable location access'} onPress={getCurrentLocation} />
@@ -838,7 +870,7 @@ export default function App() {
         </ScrollView>}
         {activeTripTab === 'suggestions' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <Text style={styles.heading}>Suggestions</Text>
-          <Text style={styles.note}>Tell the group what you enjoy. RoadSync combines everyone’s answers before recommending nearby places.</Text>
+          <Text style={styles.note}>Tell the group what you enjoy. VamoMates combines everyone’s answers before recommending nearby places.</Text>
           <Text style={styles.label}>Who are you travelling with?</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
             <AssigneeButton label="Solo" active={travelGroup === 'solo'} onPress={() => setTravelGroup('solo')} />
@@ -880,7 +912,7 @@ export default function App() {
           {stopProposals.map((proposal) => <Pressable key={proposal.proposal_id} style={styles.proposal} onPress={() => loadSuggestions(proposal.proposal_id)}><Text style={styles.vehicleName}>{proposal.title}</Text><Text style={styles.note}>Check group consensus and nearby recommendations</Text></Pressable>)}
           {suggestions && !suggestions.ready && <Text style={styles.note}>{suggestions.reason}: {suggestions.yes_votes}/{suggestions.required_yes} Yes votes, {suggestions.votes_received}/{suggestions.member_count} members voted.</Text>}
           {suggestions?.ready && <Text style={styles.note}>{suggestions.preferences_received}/{suggestions.member_count} members shared preferences.</Text>}
-          {suggestions?.places.map((place) => <Pressable key={place.place_id} style={styles.proposal} onPress={() => place.maps_url && Linking.openURL(place.maps_url)}><Text style={styles.vehicleName}>{place.name}{place.rating ? ` · ★ ${place.rating}` : ''}</Text><Text style={styles.note}>{place.type?.replaceAll('_', ' ')}{place.address ? ` · ${place.address}` : ''}</Text></Pressable>)}
+          {suggestions?.places.map((place) => <Pressable key={place.place_id} style={styles.proposal} onPress={() => place.maps_url && Linking.openURL(place.maps_url)}><Text style={styles.vehicleName}>{place.name}{place.rating ? ` · ★ ${place.rating}` : ''}</Text><Text style={styles.note}>{place.type?.replaceAll('_', ' ')}{place.address ? ` · ${place.address}` : ''}</Text>{place.drive_miles !== undefined && <Text style={styles.routeEstimate}>~{place.drive_miles} mi · {place.drive_minutes} min from the group{place.detour_minutes ? ` · adds ~${place.detour_miles} mi / ${place.detour_minutes} min` : ' · on the way'}</Text>}</Pressable>)}
         </ScrollView>}
         {activeTripTab === 'plans' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <Text style={styles.heading}>Plans</Text>
@@ -952,8 +984,9 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.container}>
+      <TravelBackdrop key="home" scene="random" />
       <View style={styles.homeHeader}>
-        <Text style={styles.logo}>RoadSync</Text>
+        <Text style={styles.logo}>VamoMates</Text>
         <Text style={styles.subtitle}>Your group, one journey.</Text>
       </View>
       <View style={styles.panel}>
@@ -990,6 +1023,20 @@ function Header({title, onBack}: {title: string; onBack: () => void}) {
   );
 }
 
+function TravelBackdrop({scene}: {scene: 'coast' | 'metro' | 'random'}) {
+  const [variant] = useState<'coast' | 'metro'>(() => scene === 'random'
+    ? (Math.random() < 0.5 ? 'coast' : 'metro')
+    : scene);
+  const source = variant === 'coast'
+    ? require('./assets/coastal-travel-background.png')
+    : require('./assets/metro-travel-background.png');
+
+  return <>
+    <Image source={source} style={styles.travelBackground} resizeMode="cover" />
+    <View pointerEvents="none" style={styles.backgroundWash} />
+  </>;
+}
+
 function PrimaryButton({title, onPress}: {title: string; onPress: () => void}) {
   return <Pressable style={styles.button} onPress={onPress}><Text style={styles.buttonText}>{title}</Text></Pressable>;
 }
@@ -1020,13 +1067,15 @@ function formatMoney(amountCents: number) {
 
 const styles = StyleSheet.create({
   container: {flex: 1, backgroundColor: '#F8FAFC'},
+  travelBackground: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
+  backgroundWash: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(248, 250, 252, 0.68)'},
   hero: {padding: 32, paddingTop: 70, backgroundColor: '#1D4ED8', borderBottomLeftRadius: 30, borderBottomRightRadius: 30},
   homeHeader: {padding: 28, paddingTop: 45, backgroundColor: '#1D4ED8', borderBottomLeftRadius: 30, borderBottomRightRadius: 30},
   logo: {fontSize: 34, fontWeight: '800', color: '#FFFFFF'},
   subtitle: {fontSize: 15, color: '#DBEAFE', marginTop: 6},
-  panel: {backgroundColor: '#FFFFFF', margin: 18, padding: 20, borderRadius: 18, gap: 13, shadowColor: '#1E3A8A', shadowOpacity: 0.08, shadowRadius: 12, elevation: 2},
+  panel: {backgroundColor: 'rgba(255, 255, 255, 0.91)', margin: 18, padding: 20, borderRadius: 18, gap: 13, shadowColor: '#1E3A8A', shadowOpacity: 0.08, shadowRadius: 12, elevation: 2},
   tripScroll: {flex: 1},
-  bottomNavigation: {backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#BFDBFE', paddingTop: 10, paddingBottom: 12},
+  bottomNavigation: {backgroundColor: 'rgba(255, 255, 255, 0.94)', borderTopWidth: 1, borderTopColor: '#BFDBFE', paddingTop: 10, paddingBottom: 12},
   tabBar: {paddingHorizontal: 14, gap: 8},
   tab: {paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18, backgroundColor: '#DBEAFE'},
   activeTab: {backgroundColor: '#0F766E'},
@@ -1068,6 +1117,9 @@ const styles = StyleSheet.create({
   categoryText: {fontWeight: '600', color: '#1E40AF'},
   categoryTextActive: {color: '#1D4ED8'},
   proposal: {padding: 13, borderRadius: 12, backgroundColor: '#F0FDFA', borderLeftWidth: 4, borderLeftColor: '#14B8A6', gap: 6},
+  distanceCard: {padding: 13, borderRadius: 12, backgroundColor: '#EFF6FF', borderLeftWidth: 4, borderLeftColor: '#2563EB', gap: 4},
+  distanceValue: {fontWeight: '700', color: '#1D4ED8'},
+  routeEstimate: {fontSize: 12, fontWeight: '700', color: '#0F766E'},
   packingItem: {flexDirection: 'row', alignItems: 'center', padding: 13, borderRadius: 12, backgroundColor: '#EFF6FF', gap: 10},
   checkmark: {fontSize: 22, color: '#2563EB'},
   packedText: {textDecorationLine: 'line-through', color: '#718096'},

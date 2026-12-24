@@ -4,6 +4,7 @@ import math
 import base64
 import binascii
 from datetime import datetime, timedelta, timezone
+from itertools import combinations
 from uuid import UUID
 import httpx
 from fastapi import FastAPI, Depends, Header, HTTPException
@@ -19,6 +20,9 @@ from app.firebase_auth import get_storage_bucket, verify_id_token
 
 app = FastAPI(title="RoadSync API", version="0.1.0", description="RoadSync group travel coordination API")
 logger = logging.getLogger(__name__)
+ROUTES_ENDPOINT = "https://routes.googleapis.com/directions/v2:computeRoutes"
+ROUTE_CACHE_TTL = timedelta(seconds=60)
+live_distance_cache: dict[str, tuple[datetime, list[dict]]] = {}
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[x.strip() for x in settings.cors_origins.split(",") if x.strip()] or ["*"],
@@ -26,6 +30,72 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+def google_duration_seconds(value: str | None) -> int:
+    if not value:
+        return 0
+    try:
+        return max(0, round(float(value.removesuffix("s"))))
+    except ValueError:
+        return 0
+
+def miles(distance_meters: int | float) -> float:
+    return round(float(distance_meters) / 1609.344, 1)
+
+def route_summary(origin_lat: float, origin_lng: float, destination_lat: float, destination_lng: float, waypoint: tuple[float, float] | None = None) -> dict:
+    if not settings.google_maps_api_key:
+        raise HTTPException(503, "Driving route estimates are not configured")
+    payload = {
+        "origin": {"location": {"latLng": {"latitude": origin_lat, "longitude": origin_lng}}},
+        "destination": {"location": {"latLng": {"latitude": destination_lat, "longitude": destination_lng}}},
+        "travelMode": "DRIVE",
+        "routingPreference": "TRAFFIC_AWARE",
+    }
+    if waypoint:
+        waypoint_lat, waypoint_lng = waypoint
+        payload["intermediates"] = [{"location": {"latLng": {"latitude": waypoint_lat, "longitude": waypoint_lng}}}]
+    try:
+        response = httpx.post(
+            ROUTES_ENDPOINT,
+            json=payload,
+            headers={
+                "X-Goog-Api-Key": settings.google_maps_api_key,
+                "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.legs.distanceMeters,routes.legs.duration",
+            },
+            timeout=10,
+        )
+        response.raise_for_status()
+        route = response.json().get("routes", [])[0]
+    except (httpx.HTTPError, IndexError, KeyError):
+        logger.exception("Google Routes calculation failed")
+        raise HTTPException(502, "Could not calculate driving distance")
+    legs = route.get("legs", [])
+    first_leg = legs[0] if legs else route
+    return {
+        "distance_meters": route.get("distanceMeters", 0),
+        "duration_seconds": google_duration_seconds(route.get("duration")),
+        "first_leg_distance_meters": first_leg.get("distanceMeters", 0),
+        "first_leg_duration_seconds": google_duration_seconds(first_leg.get("duration")),
+    }
+
+def enrich_places_with_routes(places: list[dict], origin_lat: float, origin_lng: float, trip: Trip) -> None:
+    if not places or not settings.google_maps_api_key:
+        return
+    baseline = route_summary(origin_lat, origin_lng, trip.destination_lat, trip.destination_lng)
+    for place in places[:5]:
+        if place.get("latitude") is None or place.get("longitude") is None:
+            continue
+        via_stop = route_summary(
+            origin_lat,
+            origin_lng,
+            trip.destination_lat,
+            trip.destination_lng,
+            (place["latitude"], place["longitude"]),
+        )
+        place["drive_miles"] = miles(via_stop["first_leg_distance_meters"])
+        place["drive_minutes"] = max(1, round(via_stop["first_leg_duration_seconds"] / 60))
+        place["detour_miles"] = max(0, round(miles(via_stop["distance_meters"] - baseline["distance_meters"]), 1))
+        place["detour_minutes"] = max(0, round((via_stop["duration_seconds"] - baseline["duration_seconds"]) / 60))
 
 @app.get("/health")
 def health():
@@ -158,6 +228,41 @@ def location_out(location):
         "accuracy_m": location.accuracy_m,
         "captured_at": location.captured_at,
     }
+
+@app.get("/v1/trips/{trip_id}/live-distances")
+def get_live_distances(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    cached = live_distance_cache.get(str(trip_id))
+    now = datetime.now(timezone.utc)
+    if cached and now - cached[0] < ROUTE_CACHE_TTL:
+        return {"pairs": cached[1], "cached": True}
+
+    vehicle_locations = db.execute(
+        select(Vehicle, VehicleLocation)
+        .join(VehicleLocation, VehicleLocation.vehicle_id == Vehicle.id)
+        .where(Vehicle.trip_id == trip_id)
+    ).all()
+    if len(vehicle_locations) < 2:
+        return {"pairs": [], "message": "Waiting for at least two vehicles to share a location."}
+
+    pairs = []
+    for (first_vehicle, first_location), (second_vehicle, second_location) in combinations(vehicle_locations[:6], 2):
+        route = route_summary(
+            first_location.latitude,
+            first_location.longitude,
+            second_location.latitude,
+            second_location.longitude,
+        )
+        pairs.append({
+            "from_vehicle_id": str(first_vehicle.id),
+            "from_vehicle_name": first_vehicle.name,
+            "to_vehicle_id": str(second_vehicle.id),
+            "to_vehicle_name": second_vehicle.name,
+            "distance_miles": miles(route["distance_meters"]),
+            "duration_minutes": max(1, round(route["duration_seconds"] / 60)),
+        })
+    live_distance_cache[str(trip_id)] = (now, pairs)
+    return {"pairs": pairs, "cached": False}
 
 @app.get("/v1/trips/{trip_id}/messages")
 def list_messages(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
@@ -616,6 +721,11 @@ def get_trip_suggestions(trip_id: UUID, proposal_id: UUID | None = None, categor
         "latitude": place.get("location", {}).get("latitude"),
         "longitude": place.get("location", {}).get("longitude"),
     } for place in response.json().get("places", [])]
+    try:
+        enrich_places_with_routes(places, latitude, longitude, trip)
+        places.sort(key=lambda place: place.get("detour_minutes", float("inf")))
+    except HTTPException:
+        logger.exception("Could not add driving estimates to place suggestions")
     return {
         "ready": True,
         "center": {"latitude": latitude, "longitude": longitude},

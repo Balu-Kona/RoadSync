@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "RoadSync",
+    "name": "VamoMates",
     "slug": "roadsync",
     "owner": "bkonatha",
     "scheme": "roadsync",
@@ -10,8 +10,8 @@
       "bundleIdentifier": "com.bkonatha.roadsync",
       "supportsTablet": true,
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "RoadSync uses your location to coordinate your group's trip.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "RoadSync shares your vehicle location during an active trip when you enable sharing.",
+        "NSLocationWhenInUseUsageDescription": "VamoMates uses your location to coordinate your group's trip.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "VamoMates shares your vehicle location during an active trip when you enable sharing.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -31,7 +31,7 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow RoadSync to access photos so you can add them to your trip album."
+          "photosPermission": "Allow VamoMates to access photos so you can add them to your trip album."
         }
       ]
     ],
