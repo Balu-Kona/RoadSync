@@ -11,6 +11,7 @@ from fastapi import FastAPI, Depends, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from app.database import get_db
 from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripPhoto, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
 from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate, TripPreferenceUpsert, PollCreate, PollResponseCreate
@@ -124,8 +125,15 @@ def firebase_bootstrap(payload: DevUserCreate, authorization: str | None = Heade
     if not user:
         user = User(firebase_uid=claims["uid"], display_name=payload.display_name, email=claims.get("email"))
         db.add(user)
-        db.commit()
-        db.refresh(user)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            user = db.execute(select(User).where(User.firebase_uid == claims["uid"])).scalar_one_or_none()
+            if not user:
+                raise
+        else:
+            db.refresh(user)
     return {"user_id": user.id, "display_name": user.display_name, "email": user.email}
 
 @app.patch("/v1/users/me", response_model=UserOut)
