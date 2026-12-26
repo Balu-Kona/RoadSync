@@ -23,6 +23,10 @@ class TripPhotoUpload(BaseModel):
     content_type: str = Field(min_length=1, max_length=100)
     filename: str | None = Field(default=None, max_length=255)
     caption: str | None = Field(default=None, max_length=300)
+    album_id: UUID | None = None
+
+class TripAlbumCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
 
 class DestinationIn(BaseModel):
     name: str
@@ -100,10 +104,6 @@ class PackingItemCreate(BaseModel):
 
 class PackingItemUpdate(BaseModel):
     is_packed: bool
-
-class ExpenseCreate(BaseModel):
-    description: str = Field(min_length=1, max_length=160)
-    amount_cents: int = Field(gt=0, le=10_000_000)
 
 class TripPreferenceUpsert(BaseModel):
     travel_group: str = Field(default="friends", min_length=1, max_length=30)

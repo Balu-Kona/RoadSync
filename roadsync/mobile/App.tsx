@@ -39,18 +39,16 @@ type StopProposal = {
   yes_count: number;
   no_count: number;
   my_vote: 'yes' | 'no' | null;
+  can_delete: boolean;
 };
-type TripPlan = { plan_id: string; title: string; details: string | null; display_name: string };
-type PackingItem = { packing_item_id: string; title: string; quantity: number; is_packed: boolean; assigned_to: string | null };
-type ExpenseSummary = {
-  expenses: { expense_id: string; description: string; amount_cents: number; paid_by: string; share_count: number; your_share_cents: number }[];
-  balances: { user_id: string; display_name: string; amount_cents: number }[];
-};
+type TripPlan = { plan_id: string; title: string; details: string | null; display_name: string; can_delete: boolean };
+type PackingItem = { packing_item_id: string; title: string; quantity: number; is_packed: boolean; assigned_to: string | null; can_delete: boolean };
 type TripPreference = { user_id: string; display_name: string; travel_group: string; pace: string; interests: string[]; food_preferences: string | null; budget: string };
 type PlaceSuggestion = { place_id: string; name: string; address: string; type: string; rating: number | null; maps_url: string | null; drive_miles?: number; drive_minutes?: number; detour_miles?: number; detour_minutes?: number };
 type SuggestionsResult = { ready: boolean; reason?: string; yes_votes?: number; required_yes?: number; votes_received?: number; member_count: number; preferences_received?: number; places: PlaceSuggestion[] };
-type TripPoll = { poll_id: string; question: string; category: string; display_name: string; my_option_id: string | null; options: { option_id: string; label: string; vote_count: number }[] };
-type TripPhoto = { photo_id: string; caption: string | null; content_type: string; display_name: string; created_at: string; url: string | null };
+type TripPoll = { poll_id: string; question: string; category: string; display_name: string; my_option_id: string | null; can_delete: boolean; options: { option_id: string; label: string; vote_count: number }[] };
+type TripPhoto = { photo_id: string; caption: string | null; content_type: string; display_name: string; created_at: string; album_id: string | null; can_delete: boolean; url: string | null };
+type TripAlbum = { album_id: string; name: string; display_name: string; can_delete: boolean };
 type VehicleDistance = { from_vehicle_id: string; from_vehicle_name: string; to_vehicle_id: string; to_vehicle_name: string; distance_miles: number; duration_minutes: number };
 
 export default function App() {
@@ -60,7 +58,7 @@ export default function App() {
 
 function RoadSyncApp() {
   const [screen, setScreen] = useState<'home'|'create'|'trip'|'invite'>('home');
-  const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'suggestions'|'chat'|'plans'|'expenses'|'memories'>('overview');
+  const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'suggestions'|'chat'|'plans'|'memories'>('overview');
   const [userId, setUserId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState('VamoMates User');
   const [email, setEmail] = useState('');
@@ -78,6 +76,9 @@ function RoadSyncApp() {
   const [messageBody, setMessageBody] = useState('');
   const [unreadMessageCount, setUnreadMessageCount] = useState(0);
   const [tripPhotos, setTripPhotos] = useState<TripPhoto[]>([]);
+  const [tripAlbums, setTripAlbums] = useState<TripAlbum[]>([]);
+  const [albumName, setAlbumName] = useState('');
+  const [selectedAlbumId, setSelectedAlbumId] = useState('');
   const [photoCaption, setPhotoCaption] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [stopProposals, setStopProposals] = useState<StopProposal[]>([]);
@@ -90,9 +91,6 @@ function RoadSyncApp() {
   const [packingItems, setPackingItems] = useState<PackingItem[]>([]);
   const [packingTitle, setPackingTitle] = useState('');
   const [packingAssigneeId, setPackingAssigneeId] = useState('');
-  const [expenseSummary, setExpenseSummary] = useState<ExpenseSummary | null>(null);
-  const [expenseDescription, setExpenseDescription] = useState('');
-  const [expenseAmount, setExpenseAmount] = useState('');
   const [tripPreferences, setTripPreferences] = useState<TripPreference[]>([]);
   const [travelGroup, setTravelGroup] = useState('friends');
   const [travelPace, setTravelPace] = useState('balanced');
@@ -328,6 +326,11 @@ function RoadSyncApp() {
     } catch (error: any) { Alert.alert('Could not send message', error.message); }
   }
 
+  async function deleteMessage(messageId: string) {
+    try { await request(`/v1/messages/${messageId}`, 'DELETE'); await loadMessages(); }
+    catch (error: any) { Alert.alert('Could not delete message', error.message); }
+  }
+
   async function loadStopProposals() {
     if (!selectedTrip) return;
     try { setStopProposals(await request(`/v1/trips/${selectedTrip.trip_id}/stop-proposals`)); }
@@ -350,6 +353,11 @@ function RoadSyncApp() {
     } catch (error: any) { Alert.alert('Could not save vote', error.message); }
   }
 
+  async function deleteStopProposal(proposalId: string) {
+    try { await request(`/v1/stop-proposals/${proposalId}`, 'DELETE'); await loadStopProposals(); }
+    catch (error: any) { Alert.alert('Could not delete stop', error.message); }
+  }
+
   async function loadPlans() {
     if (!selectedTrip) return;
     try { setPlans(await request(`/v1/trips/${selectedTrip.trip_id}/plans`)); }
@@ -364,6 +372,11 @@ function RoadSyncApp() {
       setPlanDetails('');
       await loadPlans();
     } catch (error: any) { Alert.alert('Could not add plan', error.message); }
+  }
+
+  async function deletePlan(planId: string) {
+    try { await request(`/v1/plans/${planId}`, 'DELETE'); await loadPlans(); }
+    catch (error: any) { Alert.alert('Could not delete plan', error.message); }
   }
 
   async function loadPackingItems() {
@@ -393,25 +406,9 @@ function RoadSyncApp() {
     } catch (error: any) { Alert.alert('Could not update packing item', error.message); }
   }
 
-  async function loadExpenses() {
-    if (!selectedTrip) return;
-    try { setExpenseSummary(await request(`/v1/trips/${selectedTrip.trip_id}/expenses`)); }
-    catch (error: any) { Alert.alert('Could not load expenses', error.message); }
-  }
-
-  async function createExpense() {
-    if (!selectedTrip || !expenseDescription.trim()) return;
-    const amountCents = Math.round(Number(expenseAmount) * 100);
-    if (!Number.isFinite(amountCents) || amountCents <= 0) {
-      Alert.alert('Enter a valid amount', 'Use an amount such as 24.50.');
-      return;
-    }
-    try {
-      await request(`/v1/trips/${selectedTrip.trip_id}/expenses`, 'POST', { description: expenseDescription.trim(), amount_cents: amountCents });
-      setExpenseDescription('');
-      setExpenseAmount('');
-      await loadExpenses();
-    } catch (error: any) { Alert.alert('Could not add expense', error.message); }
+  async function deletePackingItem(itemId: string) {
+    try { await request(`/v1/packing-items/${itemId}`, 'DELETE'); await loadPackingItems(); }
+    catch (error: any) { Alert.alert('Could not delete packing item', error.message); }
   }
 
   async function loadTripPreferences() {
@@ -503,10 +500,46 @@ function RoadSyncApp() {
     } catch (error: any) { Alert.alert('Could not save poll response', error.message); }
   }
 
+  async function deletePoll(pollId: string) {
+    try { await request(`/v1/polls/${pollId}`, 'DELETE'); await loadPolls(); }
+    catch (error: any) { Alert.alert('Could not delete poll', error.message); }
+  }
+
   async function loadTripPhotos() {
     if (!selectedTrip) return;
     try { setTripPhotos(await request(`/v1/trips/${selectedTrip.trip_id}/photos`)); }
     catch (error: any) { Alert.alert('Could not load album', error.message); }
+  }
+
+  async function loadTripAlbums() {
+    if (!selectedTrip) return;
+    try { setTripAlbums(await request(`/v1/trips/${selectedTrip.trip_id}/albums`)); }
+    catch (error: any) { Alert.alert('Could not load albums', error.message); }
+  }
+
+  async function createAlbum() {
+    if (!selectedTrip || !albumName.trim()) return;
+    try {
+      const album = await request(`/v1/trips/${selectedTrip.trip_id}/albums`, 'POST', { name: albumName.trim() });
+      setAlbumName('');
+      setSelectedAlbumId(album.album_id);
+      await loadTripAlbums();
+    } catch (error: any) { Alert.alert('Could not create album', error.message); }
+  }
+
+  async function deleteAlbum(albumId: string) {
+    try {
+      await request(`/v1/albums/${albumId}`, 'DELETE');
+      if (selectedAlbumId === albumId) setSelectedAlbumId('');
+      await Promise.all([loadTripAlbums(), loadTripPhotos()]);
+    } catch (error: any) { Alert.alert('Could not delete album', error.message); }
+  }
+
+  async function deletePhoto(photoId: string) {
+    try {
+      await request(`/v1/photos/${photoId}`, 'DELETE');
+      setTripPhotos((photos) => photos.filter((photo) => photo.photo_id !== photoId));
+    } catch (error: any) { Alert.alert('Could not delete photo', error.message); }
   }
 
   async function chooseAndUploadPhoto() {
@@ -530,6 +563,7 @@ function RoadSyncApp() {
         content_type: asset.mimeType || 'image/jpeg',
         filename: asset.fileName || `roadsync-memory-${Date.now()}.jpg`,
         caption: photoCaption.trim() || null,
+        album_id: selectedAlbumId || null,
       });
       setTripPhotos((photos) => [uploadedPhoto, ...photos]);
       setPhotoCaption('');
@@ -832,7 +866,7 @@ function RoadSyncApp() {
           <Text style={styles.heading}>Trip chat</Text>
           <Text style={styles.note}>Discuss stops, timing, and anything the group needs.</Text>
           {messages.length === 0 && <Text style={styles.note}>No messages yet. Start the conversation.</Text>}
-          {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text><Text>{message.body}</Text></View>)}
+          {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text><Text>{message.body}</Text>{message.can_delete && <DeleteButton label="Delete" onPress={() => deleteMessage(message.message_id)} />}</View>)}
           <View style={styles.chatComposer}>
             <TextInput style={[styles.input, styles.chatInput]} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
             <Pressable style={styles.sendButton} onPress={sendMessage}><Text style={styles.sendButtonText}>Send</Text></Pressable>
@@ -857,6 +891,7 @@ function RoadSyncApp() {
               <VoteButton label={`Yes ${proposal.yes_count}`} active={proposal.my_vote === 'yes'} onPress={() => voteOnStop(proposal, 'yes')} />
               <VoteButton label={`No ${proposal.no_count}`} active={proposal.my_vote === 'no'} onPress={() => voteOnStop(proposal, 'no')} />
             </View>
+            {proposal.can_delete && <DeleteButton label="Delete stop" onPress={() => deleteStopProposal(proposal.proposal_id)} />}
           </View>)}
           <Text style={styles.sectionTitle}>Group polls</Text>
           <Text style={styles.note}>Let everyone choose a cuisine, restaurant, attraction, or any other option.</Text>
@@ -873,6 +908,7 @@ function RoadSyncApp() {
             <Text style={styles.vehicleName}>{poll.question}</Text>
             <Text style={styles.note}>{poll.category} · started by {poll.display_name}</Text>
             <View style={styles.voteRow}>{poll.options.map((option) => <VoteButton key={option.option_id} label={`${option.label} (${option.vote_count})`} active={poll.my_option_id === option.option_id} onPress={() => respondToPoll(poll, option.option_id)} />)}</View>
+            {poll.can_delete && <DeleteButton label="Delete poll" onPress={() => deletePoll(poll.poll_id)} />}
           </View>)}
         </ScrollView>}
         {activeTripTab === 'suggestions' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
@@ -933,7 +969,7 @@ function RoadSyncApp() {
             <TextInput style={styles.input} value={planDetails} onChangeText={setPlanDetails} placeholder="Optional details" multiline />
             <PrimaryButton title="Add to itinerary" onPress={createPlan} />
             {plans.length === 0 && <Text style={styles.note}>No plans yet. Add the first activity above.</Text>}
-            {plans.map((plan) => <View key={plan.plan_id} style={styles.proposal}><Text style={styles.vehicleName}>{plan.title}</Text>{plan.details && <Text>{plan.details}</Text>}<Text style={styles.note}>Added by {plan.display_name}</Text></View>)}
+            {plans.map((plan) => <View key={plan.plan_id} style={styles.proposal}><Text style={styles.vehicleName}>{plan.title}</Text>{plan.details && <Text>{plan.details}</Text>}<Text style={styles.note}>Added by {plan.display_name}</Text>{plan.can_delete && <DeleteButton label="Delete plan" onPress={() => deletePlan(plan.plan_id)} />}</View>)}
           </>}
           {plansTab === 'packing' && <>
             <Text style={styles.note}>Use one shared checklist so nothing is forgotten.</Text>
@@ -945,33 +981,27 @@ function RoadSyncApp() {
             </ScrollView>
             <PrimaryButton title="Add packing item" onPress={createPackingItem} />
             {packingItems.length === 0 && <Text style={styles.note}>No items yet. Add what the group needs.</Text>}
-            {packingItems.map((item) => <Pressable key={item.packing_item_id} style={styles.packingItem} onPress={() => togglePackingItem(item)}><Text style={styles.checkmark}>{item.is_packed ? '✓' : '○'}</Text><View style={{ flex: 1 }}><Text style={[styles.vehicleName, item.is_packed && styles.packedText]}>{item.title}{item.quantity > 1 ? ` ×${item.quantity}` : ''}</Text>{item.assigned_to && <Text style={styles.note}>{item.assigned_to}</Text>}</View></Pressable>)}
+            {packingItems.map((item) => <View key={item.packing_item_id} style={styles.packingItem}><Pressable onPress={() => togglePackingItem(item)}><Text style={styles.checkmark}>{item.is_packed ? '✓' : '○'}</Text></Pressable><View style={{ flex: 1 }}><Text style={[styles.vehicleName, item.is_packed && styles.packedText]}>{item.title}{item.quantity > 1 ? ` ×${item.quantity}` : ''}</Text>{item.assigned_to && <Text style={styles.note}>{item.assigned_to}</Text>}</View>{item.can_delete && <DeleteButton label="Delete" onPress={() => deletePackingItem(item.packing_item_id)} />}</View>)}
           </>}
-        </ScrollView>}
-        {activeTripTab === 'expenses' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
-          <Text style={styles.heading}>Expenses</Text>
-          <Text style={styles.note}>Every new expense is split equally among all current trip members, like a simple Splitwise group.</Text>
-          <TextInput style={styles.input} value={expenseDescription} onChangeText={setExpenseDescription} placeholder="What did you pay for?" />
-          <TextInput style={styles.input} value={expenseAmount} onChangeText={setExpenseAmount} placeholder="Amount, e.g. 24.50" keyboardType="decimal-pad" />
-          <PrimaryButton title="Add and split expense" onPress={createExpense} />
-          <Text style={styles.sectionTitle}>Balances</Text>
-          {!expenseSummary && <Text style={styles.note}>Loading balances…</Text>}
-          {expenseSummary?.balances.map((balance) => <Text key={balance.user_id} style={styles.member}>• {balance.display_name}: {formatMoney(balance.amount_cents)} {balance.amount_cents >= 0 ? 'to receive' : 'to pay'}</Text>)}
-          <Text style={styles.sectionTitle}>Recent expenses</Text>
-          {expenseSummary?.expenses.length === 0 && <Text style={styles.note}>No expenses yet.</Text>}
-          {expenseSummary?.expenses.map((expense) => <View key={expense.expense_id} style={styles.proposal}><Text style={styles.vehicleName}>{expense.description} · {formatMoney(expense.amount_cents)}</Text><Text style={styles.note}>Paid by {expense.paid_by} · Your share {formatMoney(expense.your_share_cents)}</Text></View>)}
         </ScrollView>}
         {activeTripTab === 'memories' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <Text style={styles.heading}>Memories</Text>
-          <Text style={styles.note}>Add photos for the whole trip. Only current trip members can open this album.</Text>
+          <Text style={styles.note}>Create albums and add photos for the whole trip. Only trip members can open them.</Text>
+          <TextInput style={styles.input} value={albumName} onChangeText={setAlbumName} placeholder="New album name, e.g. Beach day" maxLength={100} />
+          <PrimaryButton title="Create album" onPress={createAlbum} />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
+            <AssigneeButton label="All photos" active={!selectedAlbumId} onPress={() => setSelectedAlbumId('')} />
+            {tripAlbums.map((album) => <View key={album.album_id} style={styles.albumChoice}><AssigneeButton label={album.name} active={selectedAlbumId === album.album_id} onPress={() => setSelectedAlbumId(album.album_id)} />{album.can_delete && <DeleteButton label="×" onPress={() => deleteAlbum(album.album_id)} />}</View>)}
+          </ScrollView>
           <TextInput style={styles.input} value={photoCaption} onChangeText={setPhotoCaption} placeholder="Optional caption" maxLength={300} />
           <PrimaryButton title={uploadingPhoto ? 'Uploading photo…' : 'Choose and upload photo'} onPress={chooseAndUploadPhoto} />
           {uploadingPhoto && <ActivityIndicator />}
-          {tripPhotos.length === 0 && <Text style={styles.note}>No photos yet. Add the first trip memory.</Text>}
-          {tripPhotos.map((photo) => <View key={photo.photo_id} style={styles.photoCard}>
+          {tripPhotos.filter((photo) => !selectedAlbumId || photo.album_id === selectedAlbumId).length === 0 && <Text style={styles.note}>No photos here yet. Add the first trip memory.</Text>}
+          {tripPhotos.filter((photo) => !selectedAlbumId || photo.album_id === selectedAlbumId).map((photo) => <View key={photo.photo_id} style={styles.photoCard}>
             {photo.url ? <Image source={{ uri: photo.url }} style={styles.tripPhoto} resizeMode="cover" /> : <Text style={styles.note}>Photo preview is temporarily unavailable.</Text>}
             <Text style={styles.vehicleName}>{photo.caption || 'Trip memory'}</Text>
             <Text style={styles.note}>Added by {photo.display_name}</Text>
+            {photo.can_delete && <DeleteButton label="Delete photo" onPress={() => deletePhoto(photo.photo_id)} />}
           </View>)}
         </ScrollView>}
         <View style={styles.bottomNavigation}>
@@ -981,8 +1011,7 @@ function RoadSyncApp() {
             <TripTab label="Ideas" active={activeTripTab === 'suggestions'} onPress={() => { setActiveTripTab('suggestions'); loadTripPreferences(); loadStopProposals(); }} />
             <TripTab label={unreadMessageCount ? `Chat (${unreadMessageCount})` : 'Chat'} active={activeTripTab === 'chat'} onPress={() => { setActiveTripTab('chat'); loadMessages(); }} />
             <TripTab label="Plans" active={activeTripTab === 'plans'} onPress={() => { setActiveTripTab('plans'); loadPlans(); }} />
-            <TripTab label="Expenses" active={activeTripTab === 'expenses'} onPress={() => { setActiveTripTab('expenses'); loadExpenses(); }} />
-            <TripTab label="Memories" active={activeTripTab === 'memories'} onPress={() => { setActiveTripTab('memories'); loadTripPhotos(); }} />
+            <TripTab label="Memories" active={activeTripTab === 'memories'} onPress={() => { setActiveTripTab('memories'); loadTripPhotos(); loadTripAlbums(); }} />
           </ScrollView>
         </View>
       </SafeAreaView>
@@ -1061,6 +1090,10 @@ function PrimaryButton({title, onPress}: {title: string; onPress: () => void}) {
   return <Pressable style={styles.button} onPress={onPress}><Text style={styles.buttonText}>{title}</Text></Pressable>;
 }
 
+function DeleteButton({label, onPress}: {label: string; onPress: () => void}) {
+  return <Pressable onPress={() => Alert.alert('Delete this item?', 'Only the person who created it can delete it.', [{text: 'Cancel', style: 'cancel'}, {text: 'Delete', style: 'destructive', onPress}])}><Text style={styles.deleteAction}>{label}</Text></Pressable>;
+}
+
 function TripTab({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
   return <Pressable style={[styles.tab, active && styles.activeTab]} onPress={onPress}><Text style={[styles.tabText, active && styles.activeTabText]}>{label}</Text></Pressable>;
 }
@@ -1079,10 +1112,6 @@ function VoteButton({label, active, onPress}: {label: string; active: boolean; o
 
 function AssigneeButton({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
   return <Pressable style={[styles.assigneeChip, active && styles.assigneeChipActive]} onPress={onPress}><Text style={[styles.assigneeText, active && styles.assigneeTextActive]}>{label}</Text></Pressable>;
-}
-
-function formatMoney(amountCents: number) {
-  return `$${(Math.abs(amountCents) / 100).toFixed(2)}`;
 }
 
 const styles = StyleSheet.create({
@@ -1127,12 +1156,14 @@ const styles = StyleSheet.create({
   vehicleName: {fontWeight: '700', color: '#0F3D56'},
   rename: {color: '#0F766E', fontWeight: '600', marginTop: 4},
   delete: {color: '#C53030', fontWeight: '600', marginTop: 4},
+  deleteAction: {color: '#C53030', fontWeight: '700', marginTop: 4},
   vehicleActions: {flexDirection: 'row', gap: 16},
   message: {padding: 12, borderRadius: 10, backgroundColor: '#E0F2FE', gap: 4},
   photoCard: {padding: 12, borderRadius: 12, backgroundColor: '#EFF6FF', gap: 7},
   tripPhoto: {width: '100%', height: 220, borderRadius: 10, backgroundColor: '#BFDBFE'},
   categoryRow: {flexDirection: 'row', gap: 8},
   assigneeRow: {gap: 8, paddingVertical: 2},
+  albumChoice: {flexDirection: 'row', alignItems: 'center', gap: 4},
   assigneeChip: {paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#FFFFFF', borderRadius: 16},
   assigneeChipActive: {backgroundColor: '#CCFBF1', borderColor: '#0F766E'},
   assigneeText: {fontWeight: '600', color: '#1E40AF'},

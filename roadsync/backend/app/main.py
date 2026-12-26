@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from app.database import get_db
-from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripPhoto, StopProposal, StopVote, TripPlan, PackingItem, TripExpense, ExpenseShare, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
-from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, ExpenseCreate, TripPreferenceUpsert, PollCreate, PollResponseCreate
+from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripAlbum, TripPhoto, StopProposal, StopVote, TripPlan, PackingItem, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
+from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripAlbumCreate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, TripPreferenceUpsert, PollCreate, PollResponseCreate
 from app.deps import current_user_id, require_member
 from app.config import settings
 from app.firebase_auth import get_storage_bucket, verify_id_token
@@ -275,7 +275,7 @@ def get_live_distances(trip_id: UUID, user_id: UUID = Depends(current_user_id), 
 @app.get("/v1/trips/{trip_id}/messages")
 def list_messages(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
-    return [{"message_id": str(message.id), "user_id": str(message.user_id), "body": message.body, "display_name": user.display_name, "created_at": message.created_at} for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
+    return [{"message_id": str(message.id), "user_id": str(message.user_id), "body": message.body, "display_name": user.display_name, "created_at": message.created_at, "can_delete": message.user_id == user_id} for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
 
 def send_trip_push_notifications(db: Session, trip_id: UUID, sender_id: UUID, title: str, body: str, data: dict[str, str]):
     tokens = db.execute(
@@ -310,7 +310,19 @@ def create_message(trip_id: UUID, payload: MessageCreate, user_id: UUID = Depend
     )
     return {"message_id": str(message.id), "body": message.body}
 
-def photo_out(photo: TripPhoto, uploader: User):
+@app.delete("/v1/messages/{message_id}")
+def delete_message(message_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    message = db.get(TripMessage, message_id)
+    if not message:
+        raise HTTPException(404, "Message not found")
+    require_member(db, message.trip_id, user_id)
+    if message.user_id != user_id:
+        raise HTTPException(403, "Only the person who sent this message can delete it")
+    db.delete(message)
+    db.commit()
+    return {"deleted": True}
+
+def photo_out(photo: TripPhoto, uploader: User, user_id: UUID):
     try:
         url = get_storage_bucket().blob(photo.storage_path).generate_signed_url(
             version="v4", expiration=timedelta(hours=1), method="GET"
@@ -324,8 +336,51 @@ def photo_out(photo: TripPhoto, uploader: User):
         "content_type": photo.content_type,
         "display_name": uploader.display_name,
         "created_at": photo.created_at,
+        "album_id": str(photo.album_id) if photo.album_id else None,
+        "can_delete": photo.uploader_id == user_id,
         "url": url,
     }
+
+@app.get("/v1/trips/{trip_id}/albums")
+def list_trip_albums(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    rows = db.execute(
+        select(TripAlbum, User)
+        .join(User, User.id == TripAlbum.creator_id)
+        .where(TripAlbum.trip_id == trip_id)
+        .order_by(TripAlbum.created_at)
+    ).all()
+    return [{
+        "album_id": str(album.id), "name": album.name, "display_name": creator.display_name,
+        "can_delete": album.creator_id == user_id,
+    } for album, creator in rows]
+
+@app.post("/v1/trips/{trip_id}/albums")
+def create_trip_album(trip_id: UUID, payload: TripAlbumCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    name = payload.name.strip()
+    album = TripAlbum(trip_id=trip_id, creator_id=user_id, name=name)
+    db.add(album)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "An album with that name already exists")
+    return {"album_id": str(album.id), "name": album.name}
+
+@app.delete("/v1/albums/{album_id}")
+def delete_trip_album(album_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    album = db.get(TripAlbum, album_id)
+    if not album:
+        raise HTTPException(404, "Album not found")
+    require_member(db, album.trip_id, user_id)
+    if album.creator_id != user_id:
+        raise HTTPException(403, "Only the person who created this album can delete it")
+    for photo in db.execute(select(TripPhoto).where(TripPhoto.album_id == album_id)).scalars():
+        photo.album_id = None
+    db.delete(album)
+    db.commit()
+    return {"deleted": True}
 
 @app.get("/v1/trips/{trip_id}/photos")
 def list_trip_photos(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
@@ -336,7 +391,7 @@ def list_trip_photos(trip_id: UUID, user_id: UUID = Depends(current_user_id), db
         .where(TripPhoto.trip_id == trip_id)
         .order_by(TripPhoto.created_at.desc())
     ).all()
-    return [photo_out(photo, uploader) for photo, uploader in rows]
+    return [photo_out(photo, uploader, user_id) for photo, uploader in rows]
 
 @app.post("/v1/trips/{trip_id}/photos")
 def upload_trip_photo(
@@ -346,6 +401,10 @@ def upload_trip_photo(
     db: Session = Depends(get_db),
 ):
     require_member(db, trip_id, user_id)
+    if payload.album_id:
+        album = db.get(TripAlbum, payload.album_id)
+        if not album or album.trip_id != trip_id:
+            raise HTTPException(422, "Album does not belong to this trip")
     content_type = payload.content_type.lower().strip()
     if content_type not in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
         raise HTTPException(422, "Please choose an image file")
@@ -370,6 +429,7 @@ def upload_trip_photo(
         raise HTTPException(502, "Could not upload photo")
     trip_photo = TripPhoto(
         trip_id=trip_id,
+        album_id=payload.album_id,
         uploader_id=user_id,
         storage_path=storage_path,
         caption=payload.caption.strip() if payload.caption and payload.caption.strip() else None,
@@ -378,7 +438,23 @@ def upload_trip_photo(
     db.add(trip_photo)
     db.commit()
     db.refresh(trip_photo)
-    return photo_out(trip_photo, db.get(User, user_id))
+    return photo_out(trip_photo, db.get(User, user_id), user_id)
+
+@app.delete("/v1/photos/{photo_id}")
+def delete_trip_photo(photo_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    photo = db.get(TripPhoto, photo_id)
+    if not photo:
+        raise HTTPException(404, "Photo not found")
+    require_member(db, photo.trip_id, user_id)
+    if photo.uploader_id != user_id:
+        raise HTTPException(403, "Only the person who uploaded this photo can delete it")
+    try:
+        get_storage_bucket().blob(photo.storage_path).delete()
+    except Exception:
+        logger.exception("Could not delete trip photo from storage")
+    db.delete(photo)
+    db.commit()
+    return {"deleted": True}
 
 def stop_proposal_out(proposal, proposer, votes, user_id):
     return {
@@ -391,6 +467,7 @@ def stop_proposal_out(proposal, proposer, votes, user_id):
         "yes_count": sum(vote.vote == "yes" for vote in votes),
         "no_count": sum(vote.vote == "no" for vote in votes),
         "my_vote": next((vote.vote for vote in votes if vote.user_id == user_id), None),
+        "can_delete": proposal.proposer_id == user_id,
     }
 
 @app.get("/v1/trips/{trip_id}/stop-proposals")
@@ -421,6 +498,19 @@ def create_stop_proposal(trip_id: UUID, payload: StopProposalCreate, user_id: UU
     db.commit()
     return {"proposal_id": str(proposal.id), "title": proposal.title}
 
+@app.delete("/v1/stop-proposals/{proposal_id}")
+def delete_stop_proposal(proposal_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    proposal = db.get(StopProposal, proposal_id)
+    if not proposal:
+        raise HTTPException(404, "Stop proposal not found")
+    require_member(db, proposal.trip_id, user_id)
+    if proposal.proposer_id != user_id:
+        raise HTTPException(403, "Only the person who created this stop can delete it")
+    db.execute(delete(StopVote).where(StopVote.proposal_id == proposal_id))
+    db.delete(proposal)
+    db.commit()
+    return {"deleted": True}
+
 @app.post("/v1/stop-proposals/{proposal_id}/vote")
 def vote_on_stop_proposal(proposal_id: UUID, payload: StopVoteCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     proposal = db.get(StopProposal, proposal_id)
@@ -442,6 +532,7 @@ def poll_out(poll, creator, options, responses, user_id):
         "category": poll.category,
         "display_name": creator.display_name,
         "my_option_id": next((str(response.option_id) for response in responses if response.user_id == user_id), None),
+        "can_delete": poll.creator_id == user_id,
         "options": [{
             "option_id": str(option.id),
             "label": option.label,
@@ -478,6 +569,20 @@ def create_trip_poll(trip_id: UUID, payload: PollCreate, user_id: UUID = Depends
     db.commit()
     return {"poll_id": str(poll.id), "question": poll.question}
 
+@app.delete("/v1/polls/{poll_id}")
+def delete_trip_poll(poll_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    poll = db.get(TripPoll, poll_id)
+    if not poll:
+        raise HTTPException(404, "Poll not found")
+    require_member(db, poll.trip_id, user_id)
+    if poll.creator_id != user_id:
+        raise HTTPException(403, "Only the person who created this poll can delete it")
+    db.execute(delete(TripPollResponse).where(TripPollResponse.poll_id == poll_id))
+    db.execute(delete(TripPollOption).where(TripPollOption.poll_id == poll_id))
+    db.delete(poll)
+    db.commit()
+    return {"deleted": True}
+
 @app.put("/v1/polls/{poll_id}/response")
 def respond_to_poll(poll_id: UUID, payload: PollResponseCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     poll = db.get(TripPoll, poll_id)
@@ -500,7 +605,7 @@ def list_trip_plans(trip_id: UUID, user_id: UUID = Depends(current_user_id), db:
     require_member(db, trip_id, user_id)
     return [{
         "plan_id": str(plan.id), "title": plan.title, "details": plan.details,
-        "display_name": creator.display_name, "created_at": plan.created_at,
+        "display_name": creator.display_name, "created_at": plan.created_at, "can_delete": plan.creator_id == user_id,
     } for plan, creator in db.execute(
         select(TripPlan, User).join(User, User.id == TripPlan.creator_id)
         .where(TripPlan.trip_id == trip_id).order_by(TripPlan.created_at)
@@ -514,6 +619,18 @@ def create_trip_plan(trip_id: UUID, payload: TripPlanCreate, user_id: UUID = Dep
     db.commit()
     return {"plan_id": str(plan.id), "title": plan.title}
 
+@app.delete("/v1/plans/{plan_id}")
+def delete_trip_plan(plan_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    plan = db.get(TripPlan, plan_id)
+    if not plan:
+        raise HTTPException(404, "Plan not found")
+    require_member(db, plan.trip_id, user_id)
+    if plan.creator_id != user_id:
+        raise HTTPException(403, "Only the person who added this plan can delete it")
+    db.delete(plan)
+    db.commit()
+    return {"deleted": True}
+
 @app.get("/v1/trips/{trip_id}/packing-items")
 def list_packing_items(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
@@ -523,6 +640,7 @@ def list_packing_items(trip_id: UUID, user_id: UUID = Depends(current_user_id), 
         "packing_item_id": str(item.id), "title": item.title, "quantity": item.quantity,
         "is_packed": item.is_packed,
         "assigned_to": users.get(item.assigned_user_id),
+        "can_delete": item.creator_id == user_id,
     } for item in items]
 
 @app.post("/v1/trips/{trip_id}/packing-items")
@@ -545,42 +663,17 @@ def update_packing_item(packing_item_id: UUID, payload: PackingItemUpdate, user_
     db.commit()
     return {"packing_item_id": str(item.id), "is_packed": item.is_packed}
 
-@app.get("/v1/trips/{trip_id}/expenses")
-def list_expenses(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
-    require_member(db, trip_id, user_id)
-    members = db.execute(select(TripMember, User).join(User, User.id == TripMember.user_id).where(TripMember.trip_id == trip_id)).all()
-    balances = {member.user_id: 0 for member, _ in members}
-    expenses = db.execute(select(TripExpense, User).join(User, User.id == TripExpense.paid_by_user_id).where(TripExpense.trip_id == trip_id).order_by(TripExpense.created_at.desc())).all()
-    expense_out = []
-    for expense, payer in expenses:
-        shares = db.execute(select(ExpenseShare).where(ExpenseShare.expense_id == expense.id)).scalars().all()
-        balances[expense.paid_by_user_id] += expense.amount_cents
-        for share in shares:
-            balances[share.user_id] -= share.amount_cents
-        expense_out.append({
-            "expense_id": str(expense.id), "description": expense.description,
-            "amount_cents": expense.amount_cents, "paid_by": payer.display_name,
-            "share_count": len(shares), "your_share_cents": next((share.amount_cents for share in shares if share.user_id == user_id), 0),
-        })
-    return {
-        "expenses": expense_out,
-        "balances": [{"user_id": str(member.user_id), "display_name": user.display_name, "amount_cents": balances[member.user_id]} for member, user in members],
-    }
-
-@app.post("/v1/trips/{trip_id}/expenses")
-def create_expense(trip_id: UUID, payload: ExpenseCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
-    require_member(db, trip_id, user_id)
-    member_ids = db.execute(select(TripMember.user_id).where(TripMember.trip_id == trip_id)).scalars().all()
-    if not member_ids:
-        raise HTTPException(422, "Trip has no members")
-    expense = TripExpense(trip_id=trip_id, paid_by_user_id=user_id, description=payload.description, amount_cents=payload.amount_cents)
-    db.add(expense)
-    db.flush()
-    base_share, remainder = divmod(payload.amount_cents, len(member_ids))
-    for index, member_id in enumerate(member_ids):
-        db.add(ExpenseShare(expense_id=expense.id, user_id=member_id, amount_cents=base_share + (1 if index < remainder else 0)))
+@app.delete("/v1/packing-items/{packing_item_id}")
+def delete_packing_item(packing_item_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    item = db.get(PackingItem, packing_item_id)
+    if not item:
+        raise HTTPException(404, "Packing item not found")
+    require_member(db, item.trip_id, user_id)
+    if item.creator_id != user_id:
+        raise HTTPException(403, "Only the person who added this item can delete it")
+    db.delete(item)
     db.commit()
-    return {"expense_id": str(expense.id), "description": expense.description}
+    return {"deleted": True}
 
 def preference_out(preference, user):
     return {
