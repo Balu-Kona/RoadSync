@@ -960,13 +960,12 @@ def join_trip(payload: JoinTrip, user_id: UUID = Depends(current_user_id), db: S
         raise HTTPException(404, "Invitation not found")
     if invite.expires_at and invite.expires_at < datetime.now(timezone.utc):
         raise HTTPException(410, "Invitation has expired")
-    if invite.accepted_by_user_id and invite.accepted_by_user_id != user_id:
-        raise HTTPException(409, "Invitation has already been used")
     if db.get(TripMember, (invite.trip_id, user_id)):
         return {"trip_id": str(invite.trip_id), "joined": True}
     db.add(TripMember(trip_id=invite.trip_id, user_id=user_id, role="member"))
-    invite.accepted_by_user_id = user_id
-    invite.accepted_at = datetime.now(timezone.utc)
+    if not invite.accepted_by_user_id:
+        invite.accepted_by_user_id = user_id
+        invite.accepted_at = datetime.now(timezone.utc)
     db.commit()
     return {"trip_id": str(invite.trip_id), "joined": True}
 
