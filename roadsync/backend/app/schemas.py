@@ -31,6 +31,17 @@ class TripAlbumCreate(BaseModel):
 class TripPhotoReactionUpdate(BaseModel):
     emoji: str = Field(pattern="^(love|laugh|like)$")
 
+class TripCheckInCreate(BaseModel):
+    kind: str = Field(pattern="^(arrived|fuel|restroom|running_late|need_help)$")
+
+class TripMeetupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+class TripMeetupStatusUpdate(BaseModel):
+    status: str = Field(pattern="^(on_my_way|here)$")
+
 class DestinationIn(BaseModel):
     name: str
     latitude: float = Field(ge=-90, le=90)

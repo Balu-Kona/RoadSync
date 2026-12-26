@@ -8,7 +8,7 @@ import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndP
 import { auth, firebaseConfigurationError } from './firebase';
 import {
   SafeAreaView, View, Text, TextInput, Pressable, FlatList, Share,
-  ActivityIndicator, Alert, StyleSheet, ScrollView, Linking, Platform, Image
+  ActivityIndicator, Alert, StyleSheet, ScrollView, Linking, Platform, Image, KeyboardAvoidingView
 } from 'react-native';
 
 Notifications.setNotificationHandler({
@@ -50,6 +50,7 @@ type TripPoll = { poll_id: string; question: string; category: string; display_n
 type TripPhoto = { photo_id: string; caption: string | null; content_type: string; display_name: string; created_at: string; album_id: string | null; can_delete: boolean; url: string | null; reactions: { emoji: string; count: number }[]; my_reaction: string | null };
 type TripAlbum = { album_id: string; name: string; display_name: string; can_delete: boolean; photo_count: number; cover_url: string | null };
 type VehicleDistance = { from_vehicle_id: string; from_vehicle_name: string; to_vehicle_id: string; to_vehicle_name: string; distance_miles: number; duration_minutes: number };
+type Coordination = { check_ins: { check_in_id: string; kind: string; display_name: string; created_at: string }[]; meetup: { meetup_id: string; name: string; latitude: number; longitude: number; can_update: boolean; my_status: string | null; statuses: { display_name: string; status: string }[] } | null };
 
 export default function App() {
   if (firebaseConfigurationError) return <ConfigurationError message={firebaseConfigurationError} />;
@@ -107,6 +108,8 @@ function RoadSyncApp() {
   const [pollCategory, setPollCategory] = useState('cuisine');
   const [liveDistances, setLiveDistances] = useState<VehicleDistance[]>([]);
   const [liveDistanceMessage, setLiveDistanceMessage] = useState('');
+  const [coordination, setCoordination] = useState<Coordination | null>(null);
+  const [meetupName, setMeetupName] = useState('');
   const [currentLocation, setCurrentLocation] = useState<Location.LocationObjectCoords | null>(null);
   const [isSharingLocation, setIsSharingLocation] = useState(false);
   const locationSubscription = useRef<Location.LocationSubscription | null>(null);
@@ -245,6 +248,7 @@ function RoadSyncApp() {
       const trip = await request(`/v1/trips/${id}`);
       setSelectedTrip(trip);
       setScreen('trip');
+      loadCoordination(id);
       loadTrips();
     } catch (e: any) {
       Alert.alert('Could not open trip', e.message);
@@ -469,6 +473,37 @@ function RoadSyncApp() {
       setLiveDistances([]);
       setLiveDistanceMessage(error.message || 'Driving distance is temporarily unavailable.');
     }
+  }
+
+  async function loadCoordination(tripId = selectedTrip?.trip_id) {
+    if (!tripId) return;
+    try { setCoordination(await request(`/v1/trips/${tripId}/coordination`)); }
+    catch (error: any) { Alert.alert('Could not load trip updates', error.message); }
+  }
+
+  async function postCheckIn(kind: string) {
+    if (!selectedTrip) return;
+    try { await request(`/v1/trips/${selectedTrip.trip_id}/check-ins`, 'POST', { kind }); await loadCoordination(); }
+    catch (error: any) { Alert.alert('Could not post check-in', error.message); }
+  }
+
+  async function setMeetup() {
+    if (!selectedTrip || !meetupName.trim()) return;
+    if (!currentLocation) {
+      Alert.alert('Enable location first', 'Use the location button above, then set the meet-up point.');
+      return;
+    }
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/meetup`, 'PUT', { name: meetupName.trim(), latitude: currentLocation.latitude, longitude: currentLocation.longitude });
+      setMeetupName('');
+      await loadCoordination();
+    } catch (error: any) { Alert.alert('Could not set meet-up point', error.message); }
+  }
+
+  async function updateMeetupStatus(status: string) {
+    if (!coordination?.meetup) return;
+    try { await request(`/v1/meetups/${coordination.meetup.meetup_id}/status`, 'PUT', { status }); await loadCoordination(); }
+    catch (error: any) { Alert.alert('Could not update meet-up status', error.message); }
   }
 
   function toggleSmartFilter(filter: string) {
@@ -716,6 +751,13 @@ function RoadSyncApp() {
 
   useEffect(() => {
     if (screen !== 'trip' || !selectedTrip) return;
+    loadCoordination();
+    const refreshTimer = setInterval(loadCoordination, 15000);
+    return () => clearInterval(refreshTimer);
+  }, [screen, selectedTrip?.trip_id]);
+
+  useEffect(() => {
+    if (screen !== 'trip' || !selectedTrip) return;
     loadMessages(true);
     const refreshTimer = setInterval(() => loadMessages(true), 10000);
     return () => clearInterval(refreshTimer);
@@ -811,6 +853,7 @@ function RoadSyncApp() {
               title={selectedTrip.destination_name}
               pinColor="#DD6B20"
             />
+            {coordination?.meetup && <Marker coordinate={{ latitude: coordination.meetup.latitude, longitude: coordination.meetup.longitude }} title={coordination.meetup.name} description="Group meet-up point" pinColor="#7C3AED" />}
             {selectedTrip.vehicles.filter((vehicle: any) => vehicle.location).map((vehicle: any) => (
               <Marker
                 key={vehicle.vehicle_id}
@@ -829,6 +872,16 @@ function RoadSyncApp() {
             <Text style={styles.distanceValue}>{distance.distance_miles} mi · {distance.duration_minutes} min by road</Text>
           </View>)}
           {!liveDistances.length && <Text style={styles.note}>{liveDistanceMessage || 'Waiting for at least two shared vehicle locations.'}</Text>}
+          <Text style={styles.sectionTitle}>Quick check-in</Text>
+          <Text style={styles.note}>Let friends know what is happening without opening chat.</Text>
+          <View style={styles.voteRow}>
+            <VoteButton label="Arrived" active={false} onPress={() => postCheckIn('arrived')} />
+            <VoteButton label="Need fuel" active={false} onPress={() => postCheckIn('fuel')} />
+            <VoteButton label="Restroom" active={false} onPress={() => postCheckIn('restroom')} />
+            <VoteButton label="Running late" active={false} onPress={() => postCheckIn('running_late')} />
+            <VoteButton label="Need help" active={false} onPress={() => postCheckIn('need_help')} />
+          </View>
+          {coordination?.check_ins.slice(0, 3).map((checkIn) => <Text key={checkIn.check_in_id} style={styles.note}>• {checkIn.display_name}: {checkIn.kind.replace('_', ' ')} · {timeAgo(checkIn.created_at)}</Text>)}
           <Text style={styles.sectionTitle}>Location sharing</Text>
           <Text style={styles.note}>Your location stays on this device until you turn on live sharing.</Text>
           <PrimaryButton title={currentLocation ? 'Refresh current location' : 'Enable location access'} onPress={getCurrentLocation} />
@@ -842,6 +895,17 @@ function RoadSyncApp() {
             onPress={isSharingLocation ? stopLocationSharing : startLocationSharing}
           />
           <Text style={styles.note}>{isSharingLocation ? 'Sharing updates while the app is open.' : 'Live sharing is off.'}</Text>
+          <Text style={styles.sectionTitle}>Meet-up point</Text>
+          {coordination?.meetup ? <View style={styles.proposal}>
+            <Text style={styles.vehicleName}>{coordination.meetup.name}</Text>
+            <Text style={styles.note}>Tap a status so friends know your progress.</Text>
+            <View style={styles.voteRow}>
+              <VoteButton label="On my way" active={coordination.meetup.my_status === 'on_my_way'} onPress={() => updateMeetupStatus('on_my_way')} />
+              <VoteButton label="I'm here" active={coordination.meetup.my_status === 'here'} onPress={() => updateMeetupStatus('here')} />
+            </View>
+            {coordination.meetup.statuses.map((status) => <Text key={status.display_name} style={styles.note}>• {status.display_name}: {status.status.replaceAll('_', ' ')}</Text>)}
+          </View> : <Text style={styles.note}>No meet-up point yet.</Text>}
+          {selectedTrip.members.find((member: any) => member.user_id === userId)?.role !== 'member' && <><TextInput style={styles.input} value={meetupName} onChangeText={setMeetupName} placeholder="Meet-up name, e.g. Gas station" /><PrimaryButton title="Set meet-up at my location" onPress={setMeetup} /></>}
           <Text style={styles.sectionTitle}>Vehicles ({selectedTrip.vehicles.length})</Text>
           {selectedTrip.vehicles.map((vehicle: any) => (
             <View style={styles.vehicle} key={vehicle.vehicle_id}>
@@ -859,7 +923,7 @@ function RoadSyncApp() {
                 </Text>
                 {vehicle.location && (
                   <Text style={styles.note}>
-                    Latest shared location: {vehicle.location.latitude.toFixed(5)}, {vehicle.location.longitude.toFixed(5)}
+                    Updated {timeAgo(vehicle.location.captured_at)} · {vehicle.location.latitude.toFixed(5)}, {vehicle.location.longitude.toFixed(5)}
                   </Text>
                 )}
               </View>
@@ -871,16 +935,20 @@ function RoadSyncApp() {
             <Text key={member.user_id} style={styles.member}>• {member.display_name} — {member.role}</Text>
           ))}
         </ScrollView>}
-        {activeTripTab === 'chat' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
-          <Text style={styles.heading}>Trip chat</Text>
-          <Text style={styles.note}>Discuss stops, timing, and anything the group needs.</Text>
-          {messages.length === 0 && <Text style={styles.note}>No messages yet. Start the conversation.</Text>}
-          {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text><Text>{message.body}</Text>{message.can_delete && <DeleteButton label="Delete" onPress={() => deleteMessage(message.message_id)} />}</View>)}
-          <View style={styles.chatComposer}>
-            <TextInput style={[styles.input, styles.chatInput]} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
-            <Pressable style={styles.sendButton} onPress={sendMessage}><Text style={styles.sendButtonText}>Send</Text></Pressable>
+        {activeTripTab === 'chat' && <KeyboardAvoidingView style={styles.tripScroll} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <ScrollView style={styles.chatMessages} contentContainerStyle={styles.panel} keyboardShouldPersistTaps="handled">
+            <Text style={styles.heading}>Trip chat</Text>
+            <Text style={styles.note}>Discuss stops, timing, and anything the group needs.</Text>
+            {messages.length === 0 && <Text style={styles.note}>No messages yet. Start the conversation.</Text>}
+            {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text><Text>{message.body}</Text>{message.can_delete && <DeleteButton label="Delete" onPress={() => deleteMessage(message.message_id)} />}</View>)}
+          </ScrollView>
+          <View style={styles.chatComposerBar}>
+            <View style={styles.chatComposer}>
+              <TextInput style={[styles.input, styles.chatInput]} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
+              <Pressable style={styles.sendButton} onPress={sendMessage}><Text style={styles.sendButtonText}>Send</Text></Pressable>
+            </View>
           </View>
-        </ScrollView>}
+        </KeyboardAvoidingView>}
         {activeTripTab === 'stops' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <Text style={styles.heading}>Stops & food</Text>
           <Text style={styles.note}>Add an idea for the group, then vote. Everyone in the trip sees the same list.</Text>
@@ -1140,6 +1208,14 @@ function AssigneeButton({label, active, onPress}: {label: string; active: boolea
   return <Pressable style={[styles.assigneeChip, active && styles.assigneeChipActive]} onPress={onPress}><Text style={[styles.assigneeText, active && styles.assigneeTextActive]}>{label}</Text></Pressable>;
 }
 
+function timeAgo(value: string) {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(value).getTime()) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+}
+
 const styles = StyleSheet.create({
   container: {flex: 1, backgroundColor: '#F8FAFC'},
   configurationError: {flex: 1, justifyContent: 'center', padding: 24, gap: 16},
@@ -1151,6 +1227,7 @@ const styles = StyleSheet.create({
   subtitle: {fontSize: 15, color: '#DBEAFE', marginTop: 6},
   panel: {backgroundColor: 'rgba(255, 255, 255, 0.91)', margin: 18, padding: 20, borderRadius: 18, gap: 13, shadowColor: '#1E3A8A', shadowOpacity: 0.08, shadowRadius: 12, elevation: 2},
   tripScroll: {flex: 1},
+  chatMessages: {flex: 1},
   bottomNavigation: {backgroundColor: 'rgba(255, 255, 255, 0.94)', borderTopWidth: 1, borderTopColor: '#BFDBFE', paddingTop: 10, paddingBottom: 12},
   tabBar: {paddingHorizontal: 14, gap: 8},
   tab: {paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18, backgroundColor: '#DBEAFE'},
@@ -1161,6 +1238,7 @@ const styles = StyleSheet.create({
   label: {fontWeight: '600', color: '#1E3A8A'},
   input: {borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#FFFFFF', borderRadius: 10, padding: 13, color: '#0F172A'},
   chatComposer: {flexDirection: 'row', alignItems: 'flex-end', gap: 8},
+  chatComposerBar: {backgroundColor: 'rgba(255, 255, 255, 0.96)', borderTopWidth: 1, borderTopColor: '#BFDBFE', padding: 12},
   chatInput: {flex: 1, maxHeight: 120},
   sendButton: {backgroundColor: '#2563EB', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 13},
   sendButtonText: {color: '#FFFFFF', fontWeight: '700'},

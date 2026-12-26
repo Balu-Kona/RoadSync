@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from app.database import get_db
-from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripAlbum, TripPhoto, TripPhotoReaction, StopProposal, StopVote, TripPlan, PackingItem, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
-from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripAlbumCreate, TripPhotoReactionUpdate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, TripPreferenceUpsert, PollCreate, PollResponseCreate
+from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripAlbum, TripPhoto, TripPhotoReaction, TripCheckIn, TripMeetup, TripMeetupStatus, StopProposal, StopVote, TripPlan, PackingItem, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
+from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripAlbumCreate, TripPhotoReactionUpdate, TripCheckInCreate, TripMeetupCreate, TripMeetupStatusUpdate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, TripPreferenceUpsert, PollCreate, PollResponseCreate
 from app.deps import current_user_id, require_member
 from app.config import settings
 from app.firebase_auth import get_storage_bucket, verify_id_token
@@ -236,6 +236,71 @@ def location_out(location):
         "accuracy_m": location.accuracy_m,
         "captured_at": location.captured_at,
     }
+
+@app.get("/v1/trips/{trip_id}/coordination")
+def get_trip_coordination(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    check_ins = db.execute(
+        select(TripCheckIn, User).join(User, User.id == TripCheckIn.user_id)
+        .where(TripCheckIn.trip_id == trip_id).order_by(TripCheckIn.created_at.desc()).limit(20)
+    ).all()
+    meetup = db.execute(select(TripMeetup).where(TripMeetup.trip_id == trip_id)).scalar_one_or_none()
+    meetup_out = None
+    if meetup:
+        statuses = db.execute(
+            select(TripMeetupStatus, User).join(User, User.id == TripMeetupStatus.user_id)
+            .where(TripMeetupStatus.meetup_id == meetup.id)
+        ).all()
+        meetup_out = {
+            "meetup_id": str(meetup.id), "name": meetup.name, "latitude": meetup.latitude, "longitude": meetup.longitude,
+            "can_update": meetup.creator_id == user_id,
+            "my_status": next((status.status for status, _ in statuses if status.user_id == user_id), None),
+            "statuses": [{"display_name": user.display_name, "status": status.status} for status, user in statuses],
+        }
+    return {
+        "check_ins": [{"check_in_id": str(check_in.id), "kind": check_in.kind, "display_name": user.display_name, "created_at": check_in.created_at} for check_in, user in check_ins],
+        "meetup": meetup_out,
+    }
+
+@app.post("/v1/trips/{trip_id}/check-ins")
+def create_trip_check_in(trip_id: UUID, payload: TripCheckInCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    check_in = TripCheckIn(trip_id=trip_id, user_id=user_id, kind=payload.kind)
+    db.add(check_in)
+    db.commit()
+    return {"check_in_id": str(check_in.id), "kind": check_in.kind}
+
+@app.put("/v1/trips/{trip_id}/meetup")
+def set_trip_meetup(trip_id: UUID, payload: TripMeetupCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    membership = require_member(db, trip_id, user_id)
+    if membership.role not in ("organizer", "admin"):
+        raise HTTPException(403, "Only organizers and admins can set a meet-up point")
+    meetup = db.execute(select(TripMeetup).where(TripMeetup.trip_id == trip_id)).scalar_one_or_none()
+    if meetup:
+        meetup.name = payload.name.strip()
+        meetup.latitude = payload.latitude
+        meetup.longitude = payload.longitude
+        meetup.creator_id = user_id
+        db.execute(delete(TripMeetupStatus).where(TripMeetupStatus.meetup_id == meetup.id))
+    else:
+        meetup = TripMeetup(trip_id=trip_id, creator_id=user_id, name=payload.name.strip(), latitude=payload.latitude, longitude=payload.longitude)
+        db.add(meetup)
+    db.commit()
+    return {"meetup_id": str(meetup.id), "name": meetup.name}
+
+@app.put("/v1/meetups/{meetup_id}/status")
+def set_meetup_status(meetup_id: UUID, payload: TripMeetupStatusUpdate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    meetup = db.get(TripMeetup, meetup_id)
+    if not meetup:
+        raise HTTPException(404, "Meet-up point not found")
+    require_member(db, meetup.trip_id, user_id)
+    status = db.get(TripMeetupStatus, (meetup_id, user_id))
+    if status:
+        status.status = payload.status
+    else:
+        db.add(TripMeetupStatus(meetup_id=meetup_id, user_id=user_id, status=payload.status))
+    db.commit()
+    return {"meetup_id": str(meetup_id), "status": payload.status}
 
 @app.get("/v1/trips/{trip_id}/live-distances")
 def get_live_distances(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
