@@ -5,7 +5,7 @@ import * as ImagePicker from 'expo-image-picker';
 import Constants from 'expo-constants';
 import MapView, { Marker } from 'react-native-maps';
 import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword } from 'firebase/auth';
-import { auth } from './firebase';
+import { auth, firebaseConfigurationError } from './firebase';
 import {
   SafeAreaView, View, Text, TextInput, Pressable, FlatList, Share,
   ActivityIndicator, Alert, StyleSheet, ScrollView, Linking, Platform, Image
@@ -54,6 +54,11 @@ type TripPhoto = { photo_id: string; caption: string | null; content_type: strin
 type VehicleDistance = { from_vehicle_id: string; from_vehicle_name: string; to_vehicle_id: string; to_vehicle_name: string; distance_miles: number; duration_minutes: number };
 
 export default function App() {
+  if (firebaseConfigurationError) return <ConfigurationError message={firebaseConfigurationError} />;
+  return <RoadSyncApp />;
+}
+
+function RoadSyncApp() {
   const [screen, setScreen] = useState<'home'|'create'|'trip'|'invite'>('home');
   const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'suggestions'|'chat'|'plans'|'expenses'|'memories'>('overview');
   const [userId, setUserId] = useState<string | null>(null);
@@ -1014,6 +1019,19 @@ export default function App() {
   );
 }
 
+function ConfigurationError({message}: {message: string}) {
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.configurationError}>
+        <Text style={styles.logo}>VamoMates</Text>
+        <Text style={styles.heading}>App setup needed</Text>
+        <Text style={styles.note}>{message}</Text>
+        <Text style={styles.note}>Please install the latest app build after its release configuration is updated.</Text>
+      </View>
+    </SafeAreaView>
+  );
+}
+
 function Header({title, onBack}: {title: string; onBack: () => void}) {
   return (
     <View style={styles.header}>
@@ -1067,6 +1085,7 @@ function formatMoney(amountCents: number) {
 
 const styles = StyleSheet.create({
   container: {flex: 1, backgroundColor: '#F8FAFC'},
+  configurationError: {flex: 1, justifyContent: 'center', padding: 24, gap: 16},
   travelBackground: {...StyleSheet.absoluteFill, width: '100%', height: '100%'},
   backgroundWash: {...StyleSheet.absoluteFill, backgroundColor: 'rgba(248, 250, 252, 0.68)'},
   hero: {padding: 32, paddingTop: 70, backgroundColor: '#1D4ED8', borderBottomLeftRadius: 30, borderBottomRightRadius: 30},
