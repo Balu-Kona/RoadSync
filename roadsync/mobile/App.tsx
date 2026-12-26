@@ -833,8 +833,10 @@ function RoadSyncApp() {
           <Text style={styles.note}>Discuss stops, timing, and anything the group needs.</Text>
           {messages.length === 0 && <Text style={styles.note}>No messages yet. Start the conversation.</Text>}
           {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text><Text>{message.body}</Text></View>)}
-          <TextInput style={styles.input} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
-          <PrimaryButton title="Send" onPress={sendMessage} />
+          <View style={styles.chatComposer}>
+            <TextInput style={[styles.input, styles.chatInput]} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
+            <Pressable style={styles.sendButton} onPress={sendMessage}><Text style={styles.sendButtonText}>Send</Text></Pressable>
+          </View>
         </ScrollView>}
         {activeTripTab === 'stops' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <Text style={styles.heading}>Stops & food</Text>
@@ -1103,6 +1105,10 @@ const styles = StyleSheet.create({
   heading: {fontSize: 24, fontWeight: '700', color: '#0F172A'},
   label: {fontWeight: '600', color: '#1E3A8A'},
   input: {borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#FFFFFF', borderRadius: 10, padding: 13, color: '#0F172A'},
+  chatComposer: {flexDirection: 'row', alignItems: 'flex-end', gap: 8},
+  chatInput: {flex: 1, maxHeight: 120},
+  sendButton: {backgroundColor: '#2563EB', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 13},
+  sendButtonText: {color: '#FFFFFF', fontWeight: '700'},
   suggestion: {padding: 11, borderRadius: 10, backgroundColor: '#EFF6FF'},
   suggestionText: {color: '#1E40AF'},
   button: {backgroundColor: '#2563EB', borderRadius: 12, padding: 15, alignItems: 'center', marginVertical: 5, shadowColor: '#1E3A8A', shadowOpacity: 0.16, shadowRadius: 5, elevation: 2},
