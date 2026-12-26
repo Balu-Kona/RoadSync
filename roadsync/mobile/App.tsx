@@ -47,8 +47,8 @@ type TripPreference = { user_id: string; display_name: string; travel_group: str
 type PlaceSuggestion = { place_id: string; name: string; address: string; type: string; rating: number | null; maps_url: string | null; drive_miles?: number; drive_minutes?: number; detour_miles?: number; detour_minutes?: number };
 type SuggestionsResult = { ready: boolean; reason?: string; yes_votes?: number; required_yes?: number; votes_received?: number; member_count: number; preferences_received?: number; places: PlaceSuggestion[] };
 type TripPoll = { poll_id: string; question: string; category: string; display_name: string; my_option_id: string | null; can_delete: boolean; options: { option_id: string; label: string; vote_count: number }[] };
-type TripPhoto = { photo_id: string; caption: string | null; content_type: string; display_name: string; created_at: string; album_id: string | null; can_delete: boolean; url: string | null };
-type TripAlbum = { album_id: string; name: string; display_name: string; can_delete: boolean };
+type TripPhoto = { photo_id: string; caption: string | null; content_type: string; display_name: string; created_at: string; album_id: string | null; can_delete: boolean; url: string | null; reactions: { emoji: string; count: number }[]; my_reaction: string | null };
+type TripAlbum = { album_id: string; name: string; display_name: string; can_delete: boolean; photo_count: number; cover_url: string | null };
 type VehicleDistance = { from_vehicle_id: string; from_vehicle_name: string; to_vehicle_id: string; to_vehicle_name: string; distance_miles: number; duration_minutes: number };
 
 export default function App() {
@@ -79,6 +79,7 @@ function RoadSyncApp() {
   const [tripAlbums, setTripAlbums] = useState<TripAlbum[]>([]);
   const [albumName, setAlbumName] = useState('');
   const [selectedAlbumId, setSelectedAlbumId] = useState('');
+  const [photoScope, setPhotoScope] = useState<'all' | 'mine'>('all');
   const [photoCaption, setPhotoCaption] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [stopProposals, setStopProposals] = useState<StopProposal[]>([]);
@@ -542,6 +543,14 @@ function RoadSyncApp() {
     } catch (error: any) { Alert.alert('Could not delete photo', error.message); }
   }
 
+  async function reactToPhoto(photo: TripPhoto, emoji: string) {
+    try {
+      if (photo.my_reaction === emoji) await request(`/v1/photos/${photo.photo_id}/reaction`, 'DELETE');
+      else await request(`/v1/photos/${photo.photo_id}/reaction`, 'PUT', { emoji });
+      await loadTripPhotos();
+    } catch (error: any) { Alert.alert('Could not save reaction', error.message); }
+  }
+
   async function chooseAndUploadPhoto() {
     if (!selectedTrip) return;
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -991,16 +1000,29 @@ function RoadSyncApp() {
           <PrimaryButton title="Create album" onPress={createAlbum} />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
             <AssigneeButton label="All photos" active={!selectedAlbumId} onPress={() => setSelectedAlbumId('')} />
-            {tripAlbums.map((album) => <View key={album.album_id} style={styles.albumChoice}><AssigneeButton label={album.name} active={selectedAlbumId === album.album_id} onPress={() => setSelectedAlbumId(album.album_id)} />{album.can_delete && <DeleteButton label="×" onPress={() => deleteAlbum(album.album_id)} />}</View>)}
+            {tripAlbums.map((album) => <Pressable key={album.album_id} style={[styles.albumCard, selectedAlbumId === album.album_id && styles.albumCardActive]} onPress={() => setSelectedAlbumId(album.album_id)}>
+              {album.cover_url ? <Image source={{ uri: album.cover_url }} style={styles.albumCover} resizeMode="cover" /> : <View style={styles.albumCoverPlaceholder}><Text>📷</Text></View>}
+              <Text style={styles.albumName}>{album.name}</Text><Text style={styles.note}>{album.photo_count} {album.photo_count === 1 ? 'photo' : 'photos'}</Text>
+              {album.can_delete && <DeleteButton label="Delete album" onPress={() => deleteAlbum(album.album_id)} />}
+            </Pressable>)}
           </ScrollView>
+          <View style={styles.categoryRow}>
+            <CategoryButton label="All uploads" active={photoScope === 'all'} onPress={() => setPhotoScope('all')} />
+            <CategoryButton label="My uploads" active={photoScope === 'mine'} onPress={() => setPhotoScope('mine')} />
+          </View>
           <TextInput style={styles.input} value={photoCaption} onChangeText={setPhotoCaption} placeholder="Optional caption" maxLength={300} />
           <PrimaryButton title={uploadingPhoto ? 'Uploading photo…' : 'Choose and upload photo'} onPress={chooseAndUploadPhoto} />
           {uploadingPhoto && <ActivityIndicator />}
-          {tripPhotos.filter((photo) => !selectedAlbumId || photo.album_id === selectedAlbumId).length === 0 && <Text style={styles.note}>No photos here yet. Add the first trip memory.</Text>}
-          {tripPhotos.filter((photo) => !selectedAlbumId || photo.album_id === selectedAlbumId).map((photo) => <View key={photo.photo_id} style={styles.photoCard}>
+          {tripPhotos.filter((photo) => (!selectedAlbumId || photo.album_id === selectedAlbumId) && (photoScope === 'all' || photo.can_delete)).length === 0 && <Text style={styles.note}>No photos here yet. Add the first trip memory.</Text>}
+          {tripPhotos.filter((photo) => (!selectedAlbumId || photo.album_id === selectedAlbumId) && (photoScope === 'all' || photo.can_delete)).map((photo) => <View key={photo.photo_id} style={styles.photoCard}>
             {photo.url ? <Image source={{ uri: photo.url }} style={styles.tripPhoto} resizeMode="cover" /> : <Text style={styles.note}>Photo preview is temporarily unavailable.</Text>}
             <Text style={styles.vehicleName}>{photo.caption || 'Trip memory'}</Text>
             <Text style={styles.note}>Added by {photo.display_name}</Text>
+            <View style={styles.reactionRow}>
+              <ReactionButton emoji="❤️" count={photo.reactions.find((reaction) => reaction.emoji === 'love')?.count || 0} active={photo.my_reaction === 'love'} onPress={() => reactToPhoto(photo, 'love')} />
+              <ReactionButton emoji="😂" count={photo.reactions.find((reaction) => reaction.emoji === 'laugh')?.count || 0} active={photo.my_reaction === 'laugh'} onPress={() => reactToPhoto(photo, 'laugh')} />
+              <ReactionButton emoji="👍" count={photo.reactions.find((reaction) => reaction.emoji === 'like')?.count || 0} active={photo.my_reaction === 'like'} onPress={() => reactToPhoto(photo, 'like')} />
+            </View>
             {photo.can_delete && <DeleteButton label="Delete photo" onPress={() => deletePhoto(photo.photo_id)} />}
           </View>)}
         </ScrollView>}
@@ -1094,6 +1116,10 @@ function DeleteButton({label, onPress}: {label: string; onPress: () => void}) {
   return <Pressable onPress={() => Alert.alert('Delete this item?', 'Only the person who created it can delete it.', [{text: 'Cancel', style: 'cancel'}, {text: 'Delete', style: 'destructive', onPress}])}><Text style={styles.deleteAction}>{label}</Text></Pressable>;
 }
 
+function ReactionButton({emoji, count, active, onPress}: {emoji: string; count: number; active: boolean; onPress: () => void}) {
+  return <Pressable style={[styles.reactionButton, active && styles.reactionButtonActive]} onPress={onPress}><Text>{emoji} {count || ''}</Text></Pressable>;
+}
+
 function TripTab({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
   return <Pressable style={[styles.tab, active && styles.activeTab]} onPress={onPress}><Text style={[styles.tabText, active && styles.activeTabText]}>{label}</Text></Pressable>;
 }
@@ -1164,6 +1190,14 @@ const styles = StyleSheet.create({
   categoryRow: {flexDirection: 'row', gap: 8},
   assigneeRow: {gap: 8, paddingVertical: 2},
   albumChoice: {flexDirection: 'row', alignItems: 'center', gap: 4},
+  albumCard: {width: 116, padding: 8, gap: 4, backgroundColor: '#EFF6FF', borderRadius: 12},
+  albumCardActive: {borderWidth: 2, borderColor: '#0F766E'},
+  albumCover: {width: 100, height: 64, borderRadius: 8, backgroundColor: '#BFDBFE'},
+  albumCoverPlaceholder: {width: 100, height: 64, borderRadius: 8, backgroundColor: '#DBEAFE', alignItems: 'center', justifyContent: 'center'},
+  albumName: {fontWeight: '700', color: '#0F3D56'},
+  reactionRow: {flexDirection: 'row', gap: 8},
+  reactionButton: {paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#EFF6FF', borderRadius: 16},
+  reactionButtonActive: {backgroundColor: '#CCFBF1', borderWidth: 1, borderColor: '#0F766E'},
   assigneeChip: {paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#FFFFFF', borderRadius: 16},
   assigneeChipActive: {backgroundColor: '#CCFBF1', borderColor: '#0F766E'},
   assigneeText: {fontWeight: '600', color: '#1E40AF'},

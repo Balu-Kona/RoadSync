@@ -28,6 +28,9 @@ class TripPhotoUpload(BaseModel):
 class TripAlbumCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
+class TripPhotoReactionUpdate(BaseModel):
+    emoji: str = Field(pattern="^(love|laugh|like)$")
+
 class DestinationIn(BaseModel):
     name: str
     latitude: float = Field(ge=-90, le=90)

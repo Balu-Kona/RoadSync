@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from app.database import get_db
-from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripAlbum, TripPhoto, StopProposal, StopVote, TripPlan, PackingItem, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
-from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripAlbumCreate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, TripPreferenceUpsert, PollCreate, PollResponseCreate
+from app.models import User, Trip, TripMember, Invitation, Vehicle, VehicleLocation, VehicleMember, TripMessage, DevicePushToken, TripAlbum, TripPhoto, TripPhotoReaction, StopProposal, StopVote, TripPlan, PackingItem, TripPreference, TripPoll, TripPollOption, TripPollResponse, TripStatus
+from app.schemas import DevUserCreate, UserOut, UserUpdate, PushTokenUpsert, TripPhotoUpload, TripAlbumCreate, TripPhotoReactionUpdate, TripCreate, TripOut, JoinTrip, VehicleCreate, VehicleOut, VehicleUpdate, VehicleLocationUpdate, VehicleLocationOut, InvitationOut, MessageCreate, StopProposalCreate, StopVoteCreate, TripPlanCreate, PackingItemCreate, PackingItemUpdate, TripPreferenceUpsert, PollCreate, PollResponseCreate
 from app.deps import current_user_id, require_member
 from app.config import settings
 from app.firebase_auth import get_storage_bucket, verify_id_token
@@ -322,14 +322,17 @@ def delete_message(message_id: UUID, user_id: UUID = Depends(current_user_id), d
     db.commit()
     return {"deleted": True}
 
-def photo_out(photo: TripPhoto, uploader: User, user_id: UUID):
+def signed_photo_url(photo: TripPhoto):
     try:
-        url = get_storage_bucket().blob(photo.storage_path).generate_signed_url(
+        return get_storage_bucket().blob(photo.storage_path).generate_signed_url(
             version="v4", expiration=timedelta(hours=1), method="GET"
         )
     except Exception:
         logger.exception("Could not create a signed URL for trip photo")
-        url = None
+        return None
+
+def photo_out(photo: TripPhoto, uploader: User, user_id: UUID, reactions: list[TripPhotoReaction]):
+    reaction_counts = {emoji: sum(reaction.emoji == emoji for reaction in reactions) for emoji in ("love", "laugh", "like")}
     return {
         "photo_id": str(photo.id),
         "caption": photo.caption,
@@ -338,7 +341,9 @@ def photo_out(photo: TripPhoto, uploader: User, user_id: UUID):
         "created_at": photo.created_at,
         "album_id": str(photo.album_id) if photo.album_id else None,
         "can_delete": photo.uploader_id == user_id,
-        "url": url,
+        "url": signed_photo_url(photo),
+        "reactions": [{"emoji": emoji, "count": count} for emoji, count in reaction_counts.items() if count],
+        "my_reaction": next((reaction.emoji for reaction in reactions if reaction.user_id == user_id), None),
     }
 
 @app.get("/v1/trips/{trip_id}/albums")
@@ -350,10 +355,17 @@ def list_trip_albums(trip_id: UUID, user_id: UUID = Depends(current_user_id), db
         .where(TripAlbum.trip_id == trip_id)
         .order_by(TripAlbum.created_at)
     ).all()
-    return [{
-        "album_id": str(album.id), "name": album.name, "display_name": creator.display_name,
-        "can_delete": album.creator_id == user_id,
-    } for album, creator in rows]
+    albums = []
+    for album, creator in rows:
+        photos = db.execute(
+            select(TripPhoto).where(TripPhoto.album_id == album.id).order_by(TripPhoto.created_at.desc())
+        ).scalars().all()
+        albums.append({
+            "album_id": str(album.id), "name": album.name, "display_name": creator.display_name,
+            "can_delete": album.creator_id == user_id, "photo_count": len(photos),
+            "cover_url": signed_photo_url(photos[0]) if photos else None,
+        })
+    return albums
 
 @app.post("/v1/trips/{trip_id}/albums")
 def create_trip_album(trip_id: UUID, payload: TripAlbumCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
@@ -391,7 +403,10 @@ def list_trip_photos(trip_id: UUID, user_id: UUID = Depends(current_user_id), db
         .where(TripPhoto.trip_id == trip_id)
         .order_by(TripPhoto.created_at.desc())
     ).all()
-    return [photo_out(photo, uploader, user_id) for photo, uploader in rows]
+    return [photo_out(
+        photo, uploader, user_id,
+        db.execute(select(TripPhotoReaction).where(TripPhotoReaction.photo_id == photo.id)).scalars().all(),
+    ) for photo, uploader in rows]
 
 @app.post("/v1/trips/{trip_id}/photos")
 def upload_trip_photo(
@@ -438,7 +453,33 @@ def upload_trip_photo(
     db.add(trip_photo)
     db.commit()
     db.refresh(trip_photo)
-    return photo_out(trip_photo, db.get(User, user_id), user_id)
+    return photo_out(trip_photo, db.get(User, user_id), user_id, [])
+
+@app.put("/v1/photos/{photo_id}/reaction")
+def react_to_trip_photo(photo_id: UUID, payload: TripPhotoReactionUpdate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    photo = db.get(TripPhoto, photo_id)
+    if not photo:
+        raise HTTPException(404, "Photo not found")
+    require_member(db, photo.trip_id, user_id)
+    reaction = db.get(TripPhotoReaction, (photo_id, user_id))
+    if reaction:
+        reaction.emoji = payload.emoji
+    else:
+        db.add(TripPhotoReaction(photo_id=photo_id, user_id=user_id, emoji=payload.emoji))
+    db.commit()
+    return {"photo_id": str(photo_id), "emoji": payload.emoji}
+
+@app.delete("/v1/photos/{photo_id}/reaction")
+def remove_trip_photo_reaction(photo_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    photo = db.get(TripPhoto, photo_id)
+    if not photo:
+        raise HTTPException(404, "Photo not found")
+    require_member(db, photo.trip_id, user_id)
+    reaction = db.get(TripPhotoReaction, (photo_id, user_id))
+    if reaction:
+        db.delete(reaction)
+        db.commit()
+    return {"deleted": True}
 
 @app.delete("/v1/photos/{photo_id}")
 def delete_trip_photo(photo_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
@@ -452,6 +493,7 @@ def delete_trip_photo(photo_id: UUID, user_id: UUID = Depends(current_user_id), 
         get_storage_bucket().blob(photo.storage_path).delete()
     except Exception:
         logger.exception("Could not delete trip photo from storage")
+    db.execute(delete(TripPhotoReaction).where(TripPhotoReaction.photo_id == photo_id))
     db.delete(photo)
     db.commit()
     return {"deleted": True}
