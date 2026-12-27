@@ -746,6 +746,7 @@ def list_packing_items(trip_id: UUID, user_id: UUID = Depends(current_user_id), 
     return [{
         "packing_item_id": str(item.id), "title": item.title, "quantity": item.quantity,
         "is_packed": item.is_packed,
+        "assigned_user_id": str(item.assigned_user_id) if item.assigned_user_id else None,
         "assigned_to": users.get(item.assigned_user_id),
         "can_delete": item.creator_id == user_id,
     } for item in items]

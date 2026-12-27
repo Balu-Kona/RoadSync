@@ -4,7 +4,7 @@ import * as Notifications from 'expo-notifications';
 import * as ImagePicker from 'expo-image-picker';
 import Constants from 'expo-constants';
 import MapView, { Marker } from 'react-native-maps';
-import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword } from 'firebase/auth';
+import { createUserWithEmailAndPassword, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
 import { auth, firebaseConfigurationError } from './firebase';
 import {
   SafeAreaView, View, Text, TextInput, Pressable, FlatList, Share,
@@ -42,7 +42,7 @@ type StopProposal = {
   can_delete: boolean;
 };
 type TripPlan = { plan_id: string; title: string; details: string | null; display_name: string; can_delete: boolean };
-type PackingItem = { packing_item_id: string; title: string; quantity: number; is_packed: boolean; assigned_to: string | null; can_delete: boolean };
+type PackingItem = { packing_item_id: string; title: string; quantity: number; is_packed: boolean; assigned_user_id: string | null; assigned_to: string | null; can_delete: boolean };
 type TripPreference = { user_id: string; display_name: string; travel_group: string; pace: string; interests: string[]; food_preferences: string | null; budget: string };
 type PlaceSuggestion = { place_id: string; name: string; address: string; type: string; rating: number | null; maps_url: string | null; drive_miles?: number; drive_minutes?: number; detour_miles?: number; detour_minutes?: number };
 type SuggestionsResult = { ready: boolean; reason?: string; yes_votes?: number; required_yes?: number; votes_received?: number; member_count: number; preferences_received?: number; places: PlaceSuggestion[] };
@@ -93,6 +93,8 @@ function RoadSyncApp() {
   const [packingItems, setPackingItems] = useState<PackingItem[]>([]);
   const [packingTitle, setPackingTitle] = useState('');
   const [packingAssigneeId, setPackingAssigneeId] = useState('');
+  const [packingPersonFilter, setPackingPersonFilter] = useState('all');
+  const [packingStatusFilter, setPackingStatusFilter] = useState<'all' | 'pending' | 'done'>('all');
   const [tripPreferences, setTripPreferences] = useState<TripPreference[]>([]);
   const [travelGroup, setTravelGroup] = useState('friends');
   const [travelPace, setTravelPace] = useState('balanced');
@@ -116,6 +118,14 @@ function RoadSyncApp() {
   const mapRef = useRef<MapView | null>(null);
   const seenMessageIds = useRef(new Set<string>());
   const hasLoadedMessages = useRef(false);
+  const filteredPackingItems = packingItems.filter((item) =>
+    (packingPersonFilter === 'all' || (packingPersonFilter === 'unassigned' ? !item.assigned_user_id : item.assigned_user_id === packingPersonFilter)) &&
+    (packingStatusFilter === 'all' || (packingStatusFilter === 'done' ? item.is_packed : !item.is_packed))
+  );
+  const packingGroups = [
+    { id: 'unassigned', name: 'Anyone', items: filteredPackingItems.filter((item) => !item.assigned_user_id) },
+    ...((selectedTrip?.members || []).map((member: any) => ({ id: member.user_id, name: member.display_name, items: filteredPackingItems.filter((item) => item.assigned_user_id === member.user_id) }))),
+  ].filter((group) => group.items.length);
 
   async function request(path: string, method = 'GET', body?: unknown) {
     const firebaseUser = auth.currentUser;
@@ -144,6 +154,22 @@ function RoadSyncApp() {
       await bootstrapFirebaseUser(credential.user, displayName);
     } catch (e: any) {
       Alert.alert('Setup error', e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resetPassword() {
+    if (!email.trim()) {
+      Alert.alert('Enter your email', 'Enter the email address for your VamoMates account first.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      Alert.alert('Check your email', 'We sent a password reset link if an account exists for that email.');
+    } catch (error: any) {
+      Alert.alert('Could not reset password', error.message);
     } finally {
       setLoading(false);
     }
@@ -789,6 +815,7 @@ function RoadSyncApp() {
           <TextInput autoCapitalize="none" autoComplete="email" keyboardType="email-address" style={styles.input} value={email} onChangeText={setEmail} placeholder="Email" />
           <TextInput autoCapitalize="none" autoComplete="password" secureTextEntry style={styles.input} value={password} onChangeText={setPassword} placeholder="Password (6+ characters)" />
           <PrimaryButton title="Sign in" onPress={() => bootstrap(false)} />
+          <Pressable onPress={resetPassword}><Text style={styles.resetPassword}>Forgot password?</Text></Pressable>
           <PrimaryButton title="Create account" onPress={() => bootstrap(true)} />
           {loading && <ActivityIndicator />}
           <Text style={styles.note}>Sign in securely with Firebase.</Text>
@@ -833,6 +860,7 @@ function RoadSyncApp() {
       <SafeAreaView style={styles.container}>
         <TravelBackdrop key={`trip-${selectedTrip.trip_id}`} scene="random" />
         <Header title={selectedTrip.name} onBack={() => setScreen('home')} />
+        <KeyboardAvoidingView style={styles.tripContent} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={0}>
         {activeTripTab === 'overview' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <PrimaryButton title="Invite people" onPress={invitePeople} />
           <Text style={styles.eyebrow}>DESTINATION</Text>
@@ -935,7 +963,7 @@ function RoadSyncApp() {
             <Text key={member.user_id} style={styles.member}>• {member.display_name} — {member.role}</Text>
           ))}
         </ScrollView>}
-        {activeTripTab === 'chat' && <KeyboardAvoidingView style={styles.tripScroll} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        {activeTripTab === 'chat' && <View style={styles.tripScroll}>
           <ScrollView style={styles.chatMessages} contentContainerStyle={styles.panel} keyboardShouldPersistTaps="handled">
             <Text style={styles.heading}>Trip chat</Text>
             <Text style={styles.note}>Discuss stops, timing, and anything the group needs.</Text>
@@ -948,7 +976,7 @@ function RoadSyncApp() {
               <Pressable style={styles.sendButton} onPress={sendMessage}><Text style={styles.sendButtonText}>Send</Text></Pressable>
             </View>
           </View>
-        </KeyboardAvoidingView>}
+        </View>}
         {activeTripTab === 'stops' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
           <Text style={styles.heading}>Stops & food</Text>
           <Text style={styles.note}>Add an idea for the group, then vote. Everyone in the trip sees the same list.</Text>
@@ -1057,8 +1085,20 @@ function RoadSyncApp() {
               {selectedTrip.members.map((member: any) => <AssigneeButton key={member.user_id} label={member.display_name} active={packingAssigneeId === member.user_id} onPress={() => setPackingAssigneeId(member.user_id)} />)}
             </ScrollView>
             <PrimaryButton title="Add packing item" onPress={createPackingItem} />
+            <Text style={styles.label}>Show packing for</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
+              <AssigneeButton label="Everyone" active={packingPersonFilter === 'all'} onPress={() => setPackingPersonFilter('all')} />
+              <AssigneeButton label="Anyone" active={packingPersonFilter === 'unassigned'} onPress={() => setPackingPersonFilter('unassigned')} />
+              {selectedTrip.members.map((member: any) => <AssigneeButton key={member.user_id} label={member.display_name} active={packingPersonFilter === member.user_id} onPress={() => setPackingPersonFilter(member.user_id)} />)}
+            </ScrollView>
+            <View style={styles.categoryRow}>
+              <CategoryButton label="All" active={packingStatusFilter === 'all'} onPress={() => setPackingStatusFilter('all')} />
+              <CategoryButton label="Pending" active={packingStatusFilter === 'pending'} onPress={() => setPackingStatusFilter('pending')} />
+              <CategoryButton label="Done" active={packingStatusFilter === 'done'} onPress={() => setPackingStatusFilter('done')} />
+            </View>
             {packingItems.length === 0 && <Text style={styles.note}>No items yet. Add what the group needs.</Text>}
-            {packingItems.map((item) => <View key={item.packing_item_id} style={styles.packingItem}><Pressable onPress={() => togglePackingItem(item)}><Text style={styles.checkmark}>{item.is_packed ? '✓' : '○'}</Text></Pressable><View style={{ flex: 1 }}><Text style={[styles.vehicleName, item.is_packed && styles.packedText]}>{item.title}{item.quantity > 1 ? ` ×${item.quantity}` : ''}</Text>{item.assigned_to && <Text style={styles.note}>{item.assigned_to}</Text>}</View>{item.can_delete && <DeleteButton label="Delete" onPress={() => deletePackingItem(item.packing_item_id)} />}</View>)}
+            {packingItems.length > 0 && packingGroups.length === 0 && <Text style={styles.note}>No packing items match these filters.</Text>}
+            {packingGroups.map((group) => <View key={group.id} style={styles.packingGroup}><Text style={styles.sectionTitle}>{group.name}</Text>{group.items.map((item: PackingItem) => <View key={item.packing_item_id} style={styles.packingItem}><Pressable onPress={() => togglePackingItem(item)}><Text style={styles.checkmark}>{item.is_packed ? '✓' : '○'}</Text></Pressable><View style={{ flex: 1 }}><Text style={[styles.vehicleName, item.is_packed && styles.packedText]}>{item.title}{item.quantity > 1 ? ` ×${item.quantity}` : ''}</Text><Text style={styles.note}>{item.is_packed ? 'Done' : 'Pending'}</Text></View><Pressable onPress={() => togglePackingItem(item)}><Text style={styles.statusAction}>{item.is_packed ? 'Mark pending' : 'Mark done'}</Text></Pressable>{item.can_delete && <DeleteButton label="Delete" onPress={() => deletePackingItem(item.packing_item_id)} />}</View>)}</View>)}
           </>}
         </ScrollView>}
         {activeTripTab === 'memories' && <ScrollView style={styles.tripScroll} contentContainerStyle={styles.panel}>
@@ -1104,6 +1144,7 @@ function RoadSyncApp() {
             <TripTab label="Memories" active={activeTripTab === 'memories'} onPress={() => { setActiveTripTab('memories'); loadTripPhotos(); loadTripAlbums(); }} />
           </ScrollView>
         </View>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     );
   }
@@ -1227,6 +1268,7 @@ const styles = StyleSheet.create({
   subtitle: {fontSize: 15, color: '#DBEAFE', marginTop: 6},
   panel: {backgroundColor: 'rgba(255, 255, 255, 0.91)', margin: 18, padding: 20, borderRadius: 18, gap: 13, shadowColor: '#1E3A8A', shadowOpacity: 0.08, shadowRadius: 12, elevation: 2},
   tripScroll: {flex: 1},
+  tripContent: {flex: 1},
   chatMessages: {flex: 1},
   bottomNavigation: {backgroundColor: 'rgba(255, 255, 255, 0.94)', borderTopWidth: 1, borderTopColor: '#BFDBFE', paddingTop: 10, paddingBottom: 12},
   tabBar: {paddingHorizontal: 14, gap: 8},
@@ -1246,6 +1288,7 @@ const styles = StyleSheet.create({
   suggestionText: {color: '#1E40AF'},
   button: {backgroundColor: '#2563EB', borderRadius: 12, padding: 15, alignItems: 'center', marginVertical: 5, shadowColor: '#1E3A8A', shadowOpacity: 0.16, shadowRadius: 5, elevation: 2},
   buttonText: {color: '#FFFFFF', fontWeight: '700', fontSize: 16},
+  resetPassword: {color: '#1D4ED8', fontWeight: '700', textAlign: 'center', paddingVertical: 4},
   note: {fontSize: 12, color: '#78716C', lineHeight: 18},
   sectionTitle: {fontSize: 18, fontWeight: '700', color: '#0F766E', marginTop: 12},
   tripCard: {padding: 15, borderRadius: 12, backgroundColor: '#EFF6FF', borderLeftWidth: 5, borderLeftColor: '#38BDF8', marginVertical: 5},
@@ -1289,7 +1332,9 @@ const styles = StyleSheet.create({
   distanceValue: {fontWeight: '700', color: '#1D4ED8'},
   routeEstimate: {fontSize: 12, fontWeight: '700', color: '#0F766E'},
   packingItem: {flexDirection: 'row', alignItems: 'center', padding: 13, borderRadius: 12, backgroundColor: '#EFF6FF', gap: 10},
+  packingGroup: {gap: 8, paddingTop: 4},
   checkmark: {fontSize: 22, color: '#2563EB'},
+  statusAction: {color: '#0F766E', fontWeight: '700', fontSize: 12},
   packedText: {textDecorationLine: 'line-through', color: '#718096'},
   voteRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   voteButton: {paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9, backgroundColor: '#DBEAFE'},
