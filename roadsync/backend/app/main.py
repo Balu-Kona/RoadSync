@@ -5,6 +5,7 @@ import base64
 import binascii
 from datetime import datetime, timedelta, timezone
 from itertools import combinations
+from urllib.parse import urlparse
 from uuid import UUID
 import httpx
 from fastapi import FastAPI, Depends, Header, HTTPException
@@ -22,6 +23,7 @@ from app.firebase_auth import get_storage_bucket, verify_id_token
 app = FastAPI(title="RoadSync API", version="0.1.0", description="RoadSync group travel coordination API")
 logger = logging.getLogger(__name__)
 ROUTES_ENDPOINT = "https://routes.googleapis.com/directions/v2:computeRoutes"
+GIPHY_ENDPOINT = "https://api.giphy.com/v1/gifs"
 ROUTE_CACHE_TTL = timedelta(seconds=60)
 live_distance_cache: dict[str, tuple[datetime, list[dict]]] = {}
 app.add_middleware(
@@ -342,6 +344,33 @@ def list_messages(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: S
     require_member(db, trip_id, user_id)
     return [message_out(message, user, user_id) for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
 
+@app.get("/v1/trips/{trip_id}/chat-media")
+def list_chat_media(trip_id: UUID, kind: str = "gif", q: str = "", user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
+    require_member(db, trip_id, user_id)
+    if kind not in ("gif", "meme"):
+        raise HTTPException(422, "Unsupported chat media type")
+    if not settings.giphy_api_key:
+        raise HTTPException(503, "GIF search is not configured")
+    query = q.strip()
+    endpoint = f"{GIPHY_ENDPOINT}/search" if query or kind == "meme" else f"{GIPHY_ENDPOINT}/trending"
+    params = {"api_key": settings.giphy_api_key, "limit": 24, "rating": "g"}
+    if endpoint.endswith("/search"):
+        params["q"] = query or "memes"
+    try:
+        response = httpx.get(endpoint, params=params, timeout=10)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        logger.exception("GIPHY search failed")
+        raise HTTPException(502, "Could not load GIFs right now")
+    items = []
+    for media in response.json().get("data", []):
+        images = media.get("images", {})
+        preview_url = images.get("fixed_width_small", {}).get("url") or images.get("downsized_small", {}).get("url")
+        media_url = images.get("original", {}).get("url") or preview_url
+        if preview_url and media_url:
+            items.append({"id": media.get("id"), "title": media.get("title") or "GIF", "preview_url": preview_url, "media_url": media_url})
+    return {"items": items}
+
 def send_trip_push_notifications(db: Session, trip_id: UUID, sender_id: UUID, title: str, body: str, data: dict[str, str]):
     tokens = db.execute(
         select(DevicePushToken.token)
@@ -368,7 +397,10 @@ def create_message(trip_id: UUID, payload: MessageCreate, user_id: UUID = Depend
     require_member(db, trip_id, user_id)
     body = payload.body.strip()
     attachment_path = None
+    attachment_external_url = None
     content_type = None
+    if payload.attachment_data_base64 and payload.giphy_media_url:
+        raise HTTPException(422, "Choose one chat attachment")
     if payload.attachment_data_base64:
         content_type = (payload.attachment_content_type or "").lower().strip()
         if content_type not in ("image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"):
@@ -392,13 +424,21 @@ def create_message(trip_id: UUID, payload: MessageCreate, user_id: UUID = Depend
         except Exception:
             logger.exception("Chat attachment upload failed")
             raise HTTPException(502, "Could not upload GIF or meme")
-    if not body and not attachment_path:
+    if payload.giphy_media_url:
+        parsed_url = urlparse(payload.giphy_media_url)
+        hostname = parsed_url.hostname or ""
+        if parsed_url.scheme != "https" or not (hostname == "giphy.com" or hostname.endswith(".giphy.com")):
+            raise HTTPException(422, "GIF must come from the VamoMates GIF library")
+        attachment_external_url = payload.giphy_media_url
+        content_type = "image/gif"
+    if not body and not attachment_path and not attachment_external_url:
         raise HTTPException(422, "Write a message or choose a GIF or meme")
     message = TripMessage(
         trip_id=trip_id,
         user_id=user_id,
         body=body,
         attachment_path=attachment_path,
+        attachment_external_url=attachment_external_url,
         attachment_content_type=content_type,
     )
     db.add(message); db.commit()
@@ -443,7 +483,7 @@ def message_out(message: TripMessage, sender: User, user_id: UUID):
         "display_name": sender.display_name,
         "created_at": message.created_at,
         "can_delete": message.user_id == user_id,
-        "attachment_url": signed_storage_url(message.attachment_path) if message.attachment_path else None,
+        "attachment_url": message.attachment_external_url or (signed_storage_url(message.attachment_path) if message.attachment_path else None),
         "attachment_content_type": message.attachment_content_type,
     }
 

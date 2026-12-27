@@ -102,6 +102,7 @@ class MessageCreate(BaseModel):
     attachment_data_base64: str | None = Field(default=None, max_length=15_000_000)
     attachment_content_type: str | None = Field(default=None, max_length=100)
     attachment_filename: str | None = Field(default=None, max_length=255)
+    giphy_media_url: str | None = Field(default=None, max_length=1000)
 
 class StopProposalCreate(BaseModel):
     title: str = Field(min_length=1, max_length=160)

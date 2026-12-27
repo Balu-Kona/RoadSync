@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:8081"
     google_maps_api_key: str | None = None
+    giphy_api_key: str | None = None
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()

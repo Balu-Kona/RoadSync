@@ -51,6 +51,8 @@ type TripPhoto = { photo_id: string; caption: string | null; content_type: strin
 type TripAlbum = { album_id: string; name: string; display_name: string; can_delete: boolean; photo_count: number; cover_url: string | null };
 type VehicleDistance = { from_vehicle_id: string; from_vehicle_name: string; to_vehicle_id: string; to_vehicle_name: string; distance_miles: number; duration_minutes: number };
 type Coordination = { check_ins: { check_in_id: string; kind: string; display_name: string; created_at: string }[]; meetup: { meetup_id: string; name: string; latitude: number; longitude: number; can_update: boolean; my_status: string | null; statuses: { display_name: string; status: string }[] } | null };
+type GiphyMedia = { id: string; title: string; preview_url: string; media_url: string };
+const CHAT_EMOJIS = ['😀', '😂', '😍', '🥳', '😎', '🤩', '😋', '🤗', '🙌', '👍', '👎', '👏', '🙏', '❤️', '🔥', '🎉', '🚗', '🗺️', '🏖️', '🍔', '🍕', '☕', '⛽', '📍', '✅', '⏰', '👀', '💯', '🤝', '😅'];
 
 export default function App() {
   if (firebaseConfigurationError) return <ConfigurationError message={firebaseConfigurationError} />;
@@ -77,6 +79,10 @@ function RoadSyncApp() {
   const [messageBody, setMessageBody] = useState('');
   const [sendingChatAttachment, setSendingChatAttachment] = useState(false);
   const [chatAttachmentPickerOpen, setChatAttachmentPickerOpen] = useState(false);
+  const [chatMediaTab, setChatMediaTab] = useState<'emoji' | 'gif' | 'meme'>('emoji');
+  const [chatMediaSearch, setChatMediaSearch] = useState('');
+  const [giphyMedia, setGiphyMedia] = useState<GiphyMedia[]>([]);
+  const [loadingGiphyMedia, setLoadingGiphyMedia] = useState(false);
   const [unreadMessageCount, setUnreadMessageCount] = useState(0);
   const [tripPhotos, setTripPhotos] = useState<TripPhoto[]>([]);
   const [tripAlbums, setTripAlbums] = useState<TripAlbum[]>([]);
@@ -363,33 +369,24 @@ function RoadSyncApp() {
     } catch (error: any) { Alert.alert('Could not send message', error.message); }
   }
 
-  async function chooseAndSendChatAttachment(kind: 'GIF' | 'Meme') {
+  function addChatEmoji(emoji: string) {
+    setMessageBody((current) => `${current}${emoji}`);
+  }
+
+  async function sendGiphyMedia(media: GiphyMedia) {
     if (!selectedTrip) return;
-    setChatAttachmentPickerOpen(false);
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (permission.status !== 'granted') {
-      Alert.alert('Photo access needed', `Allow photo access to send a ${kind.toLowerCase()} in trip chat.`);
-      return;
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, base64: true });
-    if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
-    if (!asset.base64) {
-      Alert.alert(`Could not read ${kind.toLowerCase()}`, `Please choose the ${kind.toLowerCase()} again.`);
-      return;
-    }
     setSendingChatAttachment(true);
     try {
       await request(`/v1/trips/${selectedTrip.trip_id}/messages`, 'POST', {
         body: messageBody.trim(),
-        attachment_data_base64: asset.base64,
-        attachment_content_type: asset.mimeType || 'image/jpeg',
-        attachment_filename: asset.fileName || `vamomates-chat-${Date.now()}.jpg`,
+        giphy_media_url: media.media_url,
       });
       setMessageBody('');
+      setChatAttachmentPickerOpen(false);
+      setChatMediaSearch('');
       await loadMessages();
     } catch (error: any) {
-      Alert.alert(`Could not send ${kind.toLowerCase()}`, error.message);
+      Alert.alert('Could not send GIF or meme', error.message);
     } finally {
       setSendingChatAttachment(false);
     }
@@ -813,6 +810,23 @@ function RoadSyncApp() {
   }, [activeTripTab]);
 
   useEffect(() => {
+    if (!chatAttachmentPickerOpen || chatMediaTab === 'emoji' || !selectedTrip) return;
+    const timeout = setTimeout(async () => {
+      setLoadingGiphyMedia(true);
+      try {
+        const result = await request(`/v1/trips/${selectedTrip.trip_id}/chat-media?kind=${chatMediaTab}&q=${encodeURIComponent(chatMediaSearch.trim())}`);
+        setGiphyMedia(result.items || []);
+      } catch (error: any) {
+        setGiphyMedia([]);
+        Alert.alert('Could not load media', error.message);
+      } finally {
+        setLoadingGiphyMedia(false);
+      }
+    }, chatMediaSearch.trim() ? 350 : 0);
+    return () => clearTimeout(timeout);
+  }, [chatAttachmentPickerOpen, chatMediaTab, chatMediaSearch, selectedTrip?.trip_id]);
+
+  useEffect(() => {
     if (!selectedTrip || pollSearch.trim().length < 2) {
       setPollPlaceSuggestions([]);
       return;
@@ -1041,15 +1055,23 @@ function RoadSyncApp() {
           </ScrollView>
           <View style={styles.chatComposerBar}>
             {chatAttachmentPickerOpen && <View style={styles.chatAttachmentTray}>
-              <Text style={styles.label}>Share with the trip</Text>
-              <View style={styles.chatAttachmentChoices}>
-                <Pressable style={styles.chatAttachmentChoice} onPress={() => chooseAndSendChatAttachment('GIF')}><Text style={styles.chatAttachmentIcon}>GIF</Text><Text style={styles.chatAttachmentChoiceText}>GIF</Text><Text style={styles.note}>Choose an animated GIF</Text></Pressable>
-                <Pressable style={styles.chatAttachmentChoice} onPress={() => chooseAndSendChatAttachment('Meme')}><Text style={styles.chatAttachmentIcon}>😄</Text><Text style={styles.chatAttachmentChoiceText}>Meme</Text><Text style={styles.note}>Choose a meme image</Text></Pressable>
+              <View style={styles.chatMediaTabs}>
+                <CategoryButton label="Emoji" active={chatMediaTab === 'emoji'} onPress={() => setChatMediaTab('emoji')} />
+                <CategoryButton label="GIFs" active={chatMediaTab === 'gif'} onPress={() => setChatMediaTab('gif')} />
+                <CategoryButton label="Memes" active={chatMediaTab === 'meme'} onPress={() => setChatMediaTab('meme')} />
               </View>
+              {chatMediaTab === 'emoji' && <View style={styles.emojiGrid}>{CHAT_EMOJIS.map((emoji) => <Pressable key={emoji} style={styles.emojiButton} onPress={() => addChatEmoji(emoji)}><Text style={styles.emojiText}>{emoji}</Text></Pressable>)}</View>}
+              {chatMediaTab !== 'emoji' && <>
+                <TextInput style={styles.input} value={chatMediaSearch} onChangeText={setChatMediaSearch} placeholder={chatMediaTab === 'gif' ? 'Search GIFs' : 'Search memes'} />
+                {loadingGiphyMedia && <ActivityIndicator />}
+                {!loadingGiphyMedia && giphyMedia.length === 0 && <Text style={styles.note}>No results right now. Try a different search.</Text>}
+                <View style={styles.giphyGrid}>{giphyMedia.map((media) => <Pressable key={media.id} style={styles.giphyTile} onPress={() => sendGiphyMedia(media)} disabled={sendingChatAttachment}><Image source={{ uri: media.preview_url }} style={styles.giphyImage} resizeMode="cover" /></Pressable>)}</View>
+                <Text style={styles.giphyCredit}>Powered by GIPHY</Text>
+              </>}
             </View>}
             <View style={styles.chatComposer}>
               <TextInput style={[styles.input, styles.chatInput]} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
-              <Pressable style={styles.attachmentButton} onPress={() => setChatAttachmentPickerOpen((open) => !open)} disabled={sendingChatAttachment}><Text style={styles.attachmentButtonText}>{sendingChatAttachment ? 'Uploading…' : '+'}</Text></Pressable>
+              <Pressable style={styles.attachmentButton} onPress={() => { setChatAttachmentPickerOpen((open) => !open); setChatMediaTab('emoji'); setChatMediaSearch(''); }} disabled={sendingChatAttachment}><Text style={styles.attachmentButtonText}>{sendingChatAttachment ? 'Uploading…' : '+'}</Text></Pressable>
               <Pressable style={styles.sendButton} onPress={sendMessage}><Text style={styles.sendButtonText}>Send</Text></Pressable>
             </View>
           </View>
@@ -1370,10 +1392,14 @@ const styles = StyleSheet.create({
   attachmentButton: {backgroundColor: '#E0F2FE', borderRadius: 10, minWidth: 44, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 10},
   attachmentButtonText: {color: '#075985', fontWeight: '700', fontSize: 22},
   chatAttachmentTray: {gap: 9, paddingBottom: 12},
-  chatAttachmentChoices: {flexDirection: 'row', gap: 10},
-  chatAttachmentChoice: {flex: 1, gap: 3, padding: 12, borderRadius: 12, backgroundColor: '#EFF6FF'},
-  chatAttachmentIcon: {fontSize: 24, fontWeight: '800', color: '#1D4ED8'},
-  chatAttachmentChoiceText: {fontWeight: '700', color: '#1E3A8A'},
+  chatMediaTabs: {flexDirection: 'row', gap: 8},
+  emojiGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 5},
+  emojiButton: {width: '10%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: '#F8FAFC'},
+  emojiText: {fontSize: 22},
+  giphyGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 6, maxHeight: 250, overflow: 'hidden'},
+  giphyTile: {width: '31.5%', height: 82, borderRadius: 8, overflow: 'hidden', backgroundColor: '#E2E8F0'},
+  giphyImage: {width: '100%', height: '100%'},
+  giphyCredit: {fontSize: 10, textAlign: 'right', color: '#64748B'},
   sendButton: {backgroundColor: '#2563EB', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 13},
   sendButtonText: {color: '#FFFFFF', fontWeight: '700'},
   chatAttachment: {width: '100%', height: 220, borderRadius: 10, backgroundColor: '#E2E8F0'},

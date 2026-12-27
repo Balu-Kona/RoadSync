@@ -85,6 +85,7 @@ class TripMessage(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     body: Mapped[str] = mapped_column(String(1000))
     attachment_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    attachment_external_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     attachment_content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
