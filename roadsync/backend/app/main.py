@@ -756,10 +756,23 @@ def create_packing_item(trip_id: UUID, payload: PackingItemCreate, user_id: UUID
     require_member(db, trip_id, user_id)
     if payload.assigned_user_id and not db.get(TripMember, (trip_id, payload.assigned_user_id)):
         raise HTTPException(422, "Assigned user must belong to the trip")
-    item = PackingItem(trip_id=trip_id, creator_id=user_id, title=payload.title, quantity=payload.quantity, assigned_user_id=payload.assigned_user_id)
-    db.add(item)
+    titles = [title.strip() for title in payload.title.split(",") if title.strip()]
+    if not titles:
+        raise HTTPException(422, "Enter at least one packing item")
+    items = [
+        PackingItem(
+            trip_id=trip_id,
+            creator_id=user_id,
+            title=title,
+            quantity=payload.quantity,
+            assigned_user_id=payload.assigned_user_id,
+        )
+        for title in titles
+    ]
+    for item in items:
+        db.add(item)
     db.commit()
-    return {"packing_item_id": str(item.id), "title": item.title}
+    return {"packing_items": [{"packing_item_id": str(item.id), "title": item.title} for item in items]}
 
 @app.patch("/v1/packing-items/{packing_item_id}")
 def update_packing_item(packing_item_id: UUID, payload: PackingItemUpdate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):

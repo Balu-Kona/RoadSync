@@ -1077,8 +1077,8 @@ function RoadSyncApp() {
             {plans.map((plan) => <View key={plan.plan_id} style={styles.proposal}><Text style={styles.vehicleName}>{plan.title}</Text>{plan.details && <Text>{plan.details}</Text>}<Text style={styles.note}>Added by {plan.display_name}</Text>{plan.can_delete && <DeleteButton label="Delete plan" onPress={() => deletePlan(plan.plan_id)} />}</View>)}
           </>}
           {plansTab === 'packing' && <>
-            <Text style={styles.note}>Use one shared checklist so nothing is forgotten.</Text>
-            <TextInput style={styles.input} value={packingTitle} onChangeText={setPackingTitle} placeholder="Example: Phone charger" />
+            <Text style={styles.note}>Use one shared checklist so nothing is forgotten. Add several items at once by separating names with commas.</Text>
+            <TextInput style={styles.input} value={packingTitle} onChangeText={setPackingTitle} placeholder="Example: Phone charger, sunscreen, beach towel" />
             <Text style={styles.label}>Who is bringing it?</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.assigneeRow}>
               <AssigneeButton label="Anyone" active={!packingAssigneeId} onPress={() => setPackingAssigneeId('')} />
