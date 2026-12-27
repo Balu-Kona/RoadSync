@@ -98,7 +98,10 @@ class InvitationOut(BaseModel):
     invitation_link: str
 
 class MessageCreate(BaseModel):
-    body: str = Field(min_length=1, max_length=1000)
+    body: str = Field(default="", max_length=1000)
+    attachment_data_base64: str | None = Field(default=None, max_length=15_000_000)
+    attachment_content_type: str | None = Field(default=None, max_length=100)
+    attachment_filename: str | None = Field(default=None, max_length=255)
 
 class StopProposalCreate(BaseModel):
     title: str = Field(min_length=1, max_length=160)

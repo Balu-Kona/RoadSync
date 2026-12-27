@@ -75,6 +75,7 @@ function RoadSyncApp() {
   const [inviteCode, setInviteCode] = useState('');
   const [messages, setMessages] = useState<any[]>([]);
   const [messageBody, setMessageBody] = useState('');
+  const [sendingChatAttachment, setSendingChatAttachment] = useState(false);
   const [unreadMessageCount, setUnreadMessageCount] = useState(0);
   const [tripPhotos, setTripPhotos] = useState<TripPhoto[]>([]);
   const [tripAlbums, setTripAlbums] = useState<TripAlbum[]>([]);
@@ -355,6 +356,37 @@ function RoadSyncApp() {
       setMessageBody('');
       loadMessages();
     } catch (error: any) { Alert.alert('Could not send message', error.message); }
+  }
+
+  async function chooseAndSendChatAttachment() {
+    if (!selectedTrip) return;
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (permission.status !== 'granted') {
+      Alert.alert('Photo access needed', 'Allow photo access to send a GIF or meme in trip chat.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, base64: true });
+    if (result.canceled || !result.assets[0]) return;
+    const asset = result.assets[0];
+    if (!asset.base64) {
+      Alert.alert('Could not read attachment', 'Please choose the GIF or meme again.');
+      return;
+    }
+    setSendingChatAttachment(true);
+    try {
+      await request(`/v1/trips/${selectedTrip.trip_id}/messages`, 'POST', {
+        body: messageBody.trim(),
+        attachment_data_base64: asset.base64,
+        attachment_content_type: asset.mimeType || 'image/jpeg',
+        attachment_filename: asset.fileName || `vamomates-chat-${Date.now()}.jpg`,
+      });
+      setMessageBody('');
+      await loadMessages();
+    } catch (error: any) {
+      Alert.alert('Could not send GIF or meme', error.message);
+    } finally {
+      setSendingChatAttachment(false);
+    }
   }
 
   async function deleteMessage(messageId: string) {
@@ -968,11 +1000,12 @@ function RoadSyncApp() {
             <Text style={styles.heading}>Trip chat</Text>
             <Text style={styles.note}>Discuss stops, timing, and anything the group needs.</Text>
             {messages.length === 0 && <Text style={styles.note}>No messages yet. Start the conversation.</Text>}
-            {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text><Text>{message.body}</Text>{message.can_delete && <DeleteButton label="Delete" onPress={() => deleteMessage(message.message_id)} />}</View>)}
+            {messages.map((message) => <View key={message.message_id} style={styles.message}><Text style={styles.vehicleName}>{message.display_name}</Text>{message.body ? <Text>{message.body}</Text> : null}{message.attachment_url ? <Image source={{ uri: message.attachment_url }} style={styles.chatAttachment} resizeMode="contain" /> : null}{message.can_delete && <DeleteButton label="Delete" onPress={() => deleteMessage(message.message_id)} />}</View>)}
           </ScrollView>
           <View style={styles.chatComposerBar}>
             <View style={styles.chatComposer}>
               <TextInput style={[styles.input, styles.chatInput]} value={messageBody} onChangeText={setMessageBody} placeholder="Message the group" multiline />
+              <Pressable style={styles.attachmentButton} onPress={chooseAndSendChatAttachment} disabled={sendingChatAttachment}><Text style={styles.attachmentButtonText}>{sendingChatAttachment ? 'Uploading…' : 'GIF / meme'}</Text></Pressable>
               <Pressable style={styles.sendButton} onPress={sendMessage}><Text style={styles.sendButtonText}>Send</Text></Pressable>
             </View>
           </View>
@@ -1282,8 +1315,11 @@ const styles = StyleSheet.create({
   chatComposer: {flexDirection: 'row', alignItems: 'flex-end', gap: 8},
   chatComposerBar: {backgroundColor: 'rgba(255, 255, 255, 0.96)', borderTopWidth: 1, borderTopColor: '#BFDBFE', padding: 12},
   chatInput: {flex: 1, maxHeight: 120},
+  attachmentButton: {backgroundColor: '#E0F2FE', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 13},
+  attachmentButtonText: {color: '#075985', fontWeight: '700', fontSize: 12},
   sendButton: {backgroundColor: '#2563EB', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 13},
   sendButtonText: {color: '#FFFFFF', fontWeight: '700'},
+  chatAttachment: {width: '100%', height: 220, borderRadius: 10, backgroundColor: '#E2E8F0'},
   suggestion: {padding: 11, borderRadius: 10, backgroundColor: '#EFF6FF'},
   suggestionText: {color: '#1E40AF'},
   button: {backgroundColor: '#2563EB', borderRadius: 12, padding: 15, alignItems: 'center', marginVertical: 5, shadowColor: '#1E3A8A', shadowOpacity: 0.16, shadowRadius: 5, elevation: 2},

@@ -340,7 +340,7 @@ def get_live_distances(trip_id: UUID, user_id: UUID = Depends(current_user_id), 
 @app.get("/v1/trips/{trip_id}/messages")
 def list_messages(trip_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
-    return [{"message_id": str(message.id), "user_id": str(message.user_id), "body": message.body, "display_name": user.display_name, "created_at": message.created_at, "can_delete": message.user_id == user_id} for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
+    return [message_out(message, user, user_id) for message, user in db.execute(select(TripMessage, User).join(User, User.id == TripMessage.user_id).where(TripMessage.trip_id == trip_id).order_by(TripMessage.created_at)).all()]
 
 def send_trip_push_notifications(db: Session, trip_id: UUID, sender_id: UUID, title: str, body: str, data: dict[str, str]):
     tokens = db.execute(
@@ -366,14 +366,48 @@ def send_trip_push_notifications(db: Session, trip_id: UUID, sender_id: UUID, ti
 @app.post("/v1/trips/{trip_id}/messages")
 def create_message(trip_id: UUID, payload: MessageCreate, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
     require_member(db, trip_id, user_id)
-    message = TripMessage(trip_id=trip_id, user_id=user_id, body=payload.body)
+    body = payload.body.strip()
+    attachment_path = None
+    content_type = None
+    if payload.attachment_data_base64:
+        content_type = (payload.attachment_content_type or "").lower().strip()
+        if content_type not in ("image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"):
+            raise HTTPException(422, "Please choose an image or GIF")
+        try:
+            attachment_data = base64.b64decode(payload.attachment_data_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(422, "Attachment data is invalid")
+        if len(attachment_data) > 10 * 1024 * 1024:
+            raise HTTPException(413, "GIFs and memes must be 10 MB or smaller")
+        extension = ".jpg"
+        if payload.attachment_filename and "." in payload.attachment_filename:
+            candidate = "." + payload.attachment_filename.rsplit(".", 1)[1].lower()
+            if candidate in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"):
+                extension = candidate
+        attachment_path = f"trip-chat/{trip_id}/{secrets.token_urlsafe(18)}{extension}"
+        try:
+            get_storage_bucket().blob(attachment_path).upload_from_string(attachment_data, content_type=content_type)
+        except RuntimeError as error:
+            raise HTTPException(503, str(error))
+        except Exception:
+            logger.exception("Chat attachment upload failed")
+            raise HTTPException(502, "Could not upload GIF or meme")
+    if not body and not attachment_path:
+        raise HTTPException(422, "Write a message or choose a GIF or meme")
+    message = TripMessage(
+        trip_id=trip_id,
+        user_id=user_id,
+        body=body,
+        attachment_path=attachment_path,
+        attachment_content_type=content_type,
+    )
     db.add(message); db.commit()
     sender = db.get(User, user_id)
     send_trip_push_notifications(
-        db, trip_id, user_id, f"{sender.display_name} in RoadSync", message.body,
+        db, trip_id, user_id, f"{sender.display_name} in RoadSync", message.body or "Sent a GIF or meme",
         {"trip_id": str(trip_id), "screen": "chat"},
     )
-    return {"message_id": str(message.id), "body": message.body}
+    return message_out(message, sender, user_id)
 
 @app.delete("/v1/messages/{message_id}")
 def delete_message(message_id: UUID, user_id: UUID = Depends(current_user_id), db: Session = Depends(get_db)):
@@ -383,18 +417,38 @@ def delete_message(message_id: UUID, user_id: UUID = Depends(current_user_id), d
     require_member(db, message.trip_id, user_id)
     if message.user_id != user_id:
         raise HTTPException(403, "Only the person who sent this message can delete it")
+    if message.attachment_path:
+        try:
+            get_storage_bucket().blob(message.attachment_path).delete()
+        except Exception:
+            logger.exception("Could not delete chat attachment from storage")
     db.delete(message)
     db.commit()
     return {"deleted": True}
 
-def signed_photo_url(photo: TripPhoto):
+def signed_storage_url(storage_path: str):
     try:
-        return get_storage_bucket().blob(photo.storage_path).generate_signed_url(
+        return get_storage_bucket().blob(storage_path).generate_signed_url(
             version="v4", expiration=timedelta(hours=1), method="GET"
         )
     except Exception:
-        logger.exception("Could not create a signed URL for trip photo")
+        logger.exception("Could not create a signed storage URL")
         return None
+
+def message_out(message: TripMessage, sender: User, user_id: UUID):
+    return {
+        "message_id": str(message.id),
+        "user_id": str(message.user_id),
+        "body": message.body,
+        "display_name": sender.display_name,
+        "created_at": message.created_at,
+        "can_delete": message.user_id == user_id,
+        "attachment_url": signed_storage_url(message.attachment_path) if message.attachment_path else None,
+        "attachment_content_type": message.attachment_content_type,
+    }
+
+def signed_photo_url(photo: TripPhoto):
+    return signed_storage_url(photo.storage_path)
 
 def photo_out(photo: TripPhoto, uploader: User, user_id: UUID, reactions: list[TripPhotoReaction]):
     reaction_counts = {emoji: sum(reaction.emoji == emoji for reaction in reactions) for emoji in ("love", "laugh", "like")}
