@@ -107,8 +107,12 @@ function RoadSyncApp() {
   const [smartFilters, setSmartFilters] = useState<string[]>([]);
   const [polls, setPolls] = useState<TripPoll[]>([]);
   const [pollQuestion, setPollQuestion] = useState('Which cuisine should we choose?');
-  const [pollOptions, setPollOptions] = useState('Mexican, Indian, Italian');
+  const [pollOptions, setPollOptions] = useState('');
   const [pollCategory, setPollCategory] = useState('cuisine');
+  const [pollSearch, setPollSearch] = useState('');
+  const [pollPlaceSuggestions, setPollPlaceSuggestions] = useState<PlaceSuggestion[]>([]);
+  const [selectedPollPlaces, setSelectedPollPlaces] = useState<PlaceSuggestion[]>([]);
+  const [searchingPollPlaces, setSearchingPollPlaces] = useState(false);
   const [liveDistances, setLiveDistances] = useState<VehicleDistance[]>([]);
   const [liveDistanceMessage, setLiveDistanceMessage] = useState('');
   const [coordination, setCoordination] = useState<Coordination | null>(null);
@@ -576,15 +580,27 @@ function RoadSyncApp() {
 
   async function createPoll() {
     if (!selectedTrip || !pollQuestion.trim()) return;
-    const options = pollOptions.split(',').map((option) => option.trim()).filter(Boolean);
+    const manualOptions = pollOptions.split(',').map((option) => option.trim()).filter(Boolean);
+    const options = [...selectedPollPlaces.map((place) => place.name), ...manualOptions]
+      .filter((option, index, allOptions) => allOptions.findIndex((candidate) => candidate.toLocaleLowerCase() === option.toLocaleLowerCase()) === index);
     if (options.length < 2) {
-      Alert.alert('Add choices', 'Enter at least two choices separated by commas.');
+      Alert.alert('Add choices', 'Choose at least two suggestions, or add custom choices separated by commas.');
       return;
     }
     try {
       await request(`/v1/trips/${selectedTrip.trip_id}/polls`, 'POST', { question: pollQuestion.trim(), category: pollCategory, options });
+      setPollOptions('');
+      setPollSearch('');
+      setPollPlaceSuggestions([]);
+      setSelectedPollPlaces([]);
       await loadPolls();
     } catch (error: any) { Alert.alert('Could not create poll', error.message); }
+  }
+
+  function togglePollPlace(place: PlaceSuggestion) {
+    setSelectedPollPlaces((current) => current.some((item) => item.place_id === place.place_id)
+      ? current.filter((item) => item.place_id !== place.place_id)
+      : [...current, place]);
   }
 
   async function respondToPoll(poll: TripPoll, optionId: string) {
@@ -793,6 +809,25 @@ function RoadSyncApp() {
   useEffect(() => {
     if (activeTripTab === 'chat') setUnreadMessageCount(0);
   }, [activeTripTab]);
+
+  useEffect(() => {
+    if (!selectedTrip || pollSearch.trim().length < 2) {
+      setPollPlaceSuggestions([]);
+      return;
+    }
+    const timeout = setTimeout(async () => {
+      setSearchingPollPlaces(true);
+      try {
+        const result = await request(`/v1/trips/${selectedTrip.trip_id}/suggestions?category=${encodeURIComponent(pollCategory)}&query=${encodeURIComponent(pollSearch.trim())}`);
+        setPollPlaceSuggestions(result.places || []);
+      } catch {
+        setPollPlaceSuggestions([]);
+      } finally {
+        setSearchingPollPlaces(false);
+      }
+    }, 400);
+    return () => clearTimeout(timeout);
+  }, [pollSearch, pollCategory, selectedTrip?.trip_id]);
 
   useEffect(() => {
     if (screen !== 'trip' || !selectedTrip) return;
@@ -1032,14 +1067,22 @@ function RoadSyncApp() {
             {proposal.can_delete && <DeleteButton label="Delete stop" onPress={() => deleteStopProposal(proposal.proposal_id)} />}
           </View>)}
           <Text style={styles.sectionTitle}>Group polls</Text>
-          <Text style={styles.note}>Let everyone choose a cuisine, restaurant, attraction, or any other option.</Text>
+          <Text style={styles.note}>Search nearby places, select as many choices as you want, then let the group vote. You can search again and keep choices from different results.</Text>
           <TextInput style={styles.input} value={pollQuestion} onChangeText={setPollQuestion} placeholder="Example: Where should we stop for lunch?" />
-          <TextInput style={styles.input} value={pollOptions} onChangeText={setPollOptions} placeholder="Choices separated by commas" />
           <View style={styles.categoryRow}>
             <CategoryButton label="Food" active={pollCategory === 'food'} onPress={() => setPollCategory('food')} />
             <CategoryButton label="Cuisine" active={pollCategory === 'cuisine'} onPress={() => setPollCategory('cuisine')} />
             <CategoryButton label="Places" active={pollCategory === 'places'} onPress={() => setPollCategory('places')} />
           </View>
+          <TextInput style={styles.input} value={pollSearch} onChangeText={setPollSearch} placeholder="Type a cuisine, restaurant, museum, or place" />
+          {searchingPollPlaces && <ActivityIndicator />}
+          {pollSearch.trim().length >= 2 && !searchingPollPlaces && pollPlaceSuggestions.length === 0 && <Text style={styles.note}>No nearby matches yet. Try another search.</Text>}
+          {pollPlaceSuggestions.length > 0 && <View style={styles.pollSuggestionList}>{pollPlaceSuggestions.map((place) => {
+            const selected = selectedPollPlaces.some((item) => item.place_id === place.place_id);
+            return <Pressable key={place.place_id} style={[styles.pollSuggestion, selected && styles.pollSuggestionSelected]} onPress={() => togglePollPlace(place)}><View style={{ flex: 1 }}><Text style={styles.vehicleName}>{place.name}{place.rating ? ` · ★ ${place.rating}` : ''}</Text><Text style={styles.note}>{place.address || place.type?.replaceAll('_', ' ')}</Text></View><Text style={styles.pollSelectText}>{selected ? 'Selected ✓' : 'Add'}</Text></Pressable>;
+          })}</View>}
+          {selectedPollPlaces.length > 0 && <><Text style={styles.label}>Poll choices ({selectedPollPlaces.length})</Text><View style={styles.voteRow}>{selectedPollPlaces.map((place) => <Pressable key={place.place_id} style={styles.selectedPollChoice} onPress={() => togglePollPlace(place)}><Text style={styles.selectedPollChoiceText}>{place.name} ×</Text></Pressable>)}</View></>}
+          <TextInput style={styles.input} value={pollOptions} onChangeText={setPollOptions} placeholder="Optional custom choices, separated by commas" />
           <PrimaryButton title="Create poll" onPress={createPoll} />
           {polls.length === 0 && <Text style={styles.note}>No polls yet. Create one for the group.</Text>}
           {polls.map((poll) => <View key={poll.poll_id} style={styles.proposal}>
@@ -1320,6 +1363,12 @@ const styles = StyleSheet.create({
   sendButton: {backgroundColor: '#2563EB', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 13},
   sendButtonText: {color: '#FFFFFF', fontWeight: '700'},
   chatAttachment: {width: '100%', height: 220, borderRadius: 10, backgroundColor: '#E2E8F0'},
+  pollSuggestionList: {borderWidth: 1, borderColor: '#BFDBFE', borderRadius: 12, overflow: 'hidden'},
+  pollSuggestion: {flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#DBEAFE'},
+  pollSuggestionSelected: {backgroundColor: '#ECFDF5'},
+  pollSelectText: {color: '#0F766E', fontWeight: '700', fontSize: 12},
+  selectedPollChoice: {backgroundColor: '#CCFBF1', borderRadius: 16, paddingHorizontal: 11, paddingVertical: 7},
+  selectedPollChoiceText: {color: '#115E59', fontWeight: '700', fontSize: 12},
   suggestion: {padding: 11, borderRadius: 10, backgroundColor: '#EFF6FF'},
   suggestionText: {color: '#1E40AF'},
   button: {backgroundColor: '#2563EB', borderRadius: 12, padding: 15, alignItems: 'center', marginVertical: 5, shadowColor: '#1E3A8A', shadowOpacity: 0.16, shadowRadius: 5, elevation: 2},
