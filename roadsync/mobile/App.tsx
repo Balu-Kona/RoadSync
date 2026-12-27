@@ -63,6 +63,7 @@ function RoadSyncApp() {
   const [screen, setScreen] = useState<'home'|'create'|'trip'|'invite'>('home');
   const [activeTripTab, setActiveTripTab] = useState<'overview'|'stops'|'suggestions'|'chat'|'plans'|'memories'>('overview');
   const [userId, setUserId] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [displayName, setDisplayName] = useState('VamoMates User');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -766,7 +767,19 @@ function RoadSyncApp() {
   }, [userId]);
 
   useEffect(() => onAuthStateChanged(auth, (firebaseUser: any) => {
-    if (firebaseUser) bootstrapFirebaseUser(firebaseUser, displayName).catch(() => setUserId(null));
+    const restoreSession = async () => {
+      if (firebaseUser) {
+        try {
+          await bootstrapFirebaseUser(firebaseUser, displayName);
+        } catch {
+          setUserId(null);
+        }
+      } else {
+        setUserId(null);
+      }
+      setAuthReady(true);
+    };
+    restoreSession();
   }), []);
 
   useEffect(() => {
@@ -882,6 +895,19 @@ function RoadSyncApp() {
       });
     }
   }, [currentLocation, screen]);
+
+  if (!authReady) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <TravelBackdrop key="restoring-session" scene="random" />
+        <View style={styles.hero}>
+          <Text style={styles.logo}>VamoMates</Text>
+          <ActivityIndicator size="large" color="#FFFFFF" />
+          <Text style={styles.subtitle}>Restoring your secure session…</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   if (!userId) {
     return (
