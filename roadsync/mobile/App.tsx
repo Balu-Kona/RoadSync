@@ -129,6 +129,8 @@ function RoadSyncApp() {
   const [isSharingLocation, setIsSharingLocation] = useState(false);
   const locationSubscription = useRef<Location.LocationSubscription | null>(null);
   const mapRef = useRef<MapView | null>(null);
+  const fittedMapTripId = useRef<string | null>(null);
+  const autoStartedLocationKey = useRef<string | null>(null);
   const seenMessageIds = useRef(new Set<string>());
   const hasLoadedMessages = useRef(false);
   const filteredPackingItems = packingItems.filter((item) =>
@@ -287,6 +289,7 @@ function RoadSyncApp() {
       const trip = await request(`/v1/trips/${id}`);
       setSelectedTrip(trip);
       setScreen('trip');
+      if (fittedMapTripId.current !== id) fittedMapTripId.current = null;
       loadCoordination(id);
       loadTrips();
     } catch (e: any) {
@@ -722,6 +725,26 @@ function RoadSyncApp() {
     });
   }
 
+  function showAllVehicles() {
+    if (!selectedTrip || !mapRef.current) return;
+    const coordinates = [
+      { latitude: selectedTrip.destination_lat, longitude: selectedTrip.destination_lng },
+      ...(coordination?.meetup ? [{ latitude: coordination.meetup.latitude, longitude: coordination.meetup.longitude }] : []),
+      ...selectedTrip.vehicles.filter((vehicle: any) => vehicle.location).map((vehicle: any) => ({
+        latitude: vehicle.location.latitude,
+        longitude: vehicle.location.longitude,
+      })),
+    ];
+    if (coordinates.length === 1) {
+      mapRef.current.animateToRegion({ ...coordinates[0], latitudeDelta: 0.08, longitudeDelta: 0.08 });
+      return;
+    }
+    mapRef.current.fitToCoordinates(coordinates, {
+      edgePadding: { top: 70, right: 45, bottom: 70, left: 45 },
+      animated: true,
+    });
+  }
+
   async function startLocationSharing() {
     const vehicle = selectedTrip?.vehicles.find((item: any) => item.sharing_user_id === userId);
     if (!vehicle) {
@@ -765,6 +788,15 @@ function RoadSyncApp() {
   useEffect(() => {
     if (userId) registerPushToken();
   }, [userId]);
+
+  useEffect(() => {
+    const vehicle = selectedTrip?.vehicles?.find((item: any) => item.sharing_user_id === userId);
+    if (screen !== 'trip' || !selectedTrip || !vehicle || isSharingLocation) return;
+    const locationKey = `${selectedTrip.trip_id}:${vehicle.vehicle_id}`;
+    if (autoStartedLocationKey.current === locationKey) return;
+    autoStartedLocationKey.current = locationKey;
+    startLocationSharing();
+  }, [screen, selectedTrip?.trip_id, selectedTrip?.vehicles?.length, userId, isSharingLocation]);
 
   useEffect(() => onAuthStateChanged(auth, (firebaseUser: any) => {
     const restoreSession = async () => {
@@ -886,15 +918,13 @@ function RoadSyncApp() {
   }, [screen, selectedTrip?.trip_id]);
 
   useEffect(() => {
-    if (currentLocation && screen === 'trip') {
-      mapRef.current?.animateToRegion({
-        latitude: currentLocation.latitude,
-        longitude: currentLocation.longitude,
-        latitudeDelta: 0.03,
-        longitudeDelta: 0.03,
-      });
-    }
-  }, [currentLocation, screen]);
+    if (screen !== 'trip' || !selectedTrip || fittedMapTripId.current === selectedTrip.trip_id) return;
+    const timer = setTimeout(() => {
+      showAllVehicles();
+      fittedMapTripId.current = selectedTrip.trip_id;
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [screen, selectedTrip?.trip_id]);
 
   if (!authReady) {
     return (
@@ -1001,7 +1031,10 @@ function RoadSyncApp() {
               />
             ))}
           </MapView>
-          <PrimaryButton title="Show destination" onPress={showDestination} />
+          <View style={styles.mapActions}>
+            <PrimaryButton title="Show all cars" onPress={showAllVehicles} />
+            <PrimaryButton title="Show destination" onPress={showDestination} />
+          </View>
           <Text style={styles.sectionTitle}>Group drive distance</Text>
           <Text style={styles.note}>Road miles and driving time refresh about once a minute while vehicles share location.</Text>
           {liveDistances.map((distance) => <View key={`${distance.from_vehicle_id}-${distance.to_vehicle_id}`} style={styles.distanceCard}>
@@ -1020,7 +1053,7 @@ function RoadSyncApp() {
           </View>
           {coordination?.check_ins.slice(0, 3).map((checkIn) => <Text key={checkIn.check_in_id} style={styles.note}>• {checkIn.display_name}: {checkIn.kind.replace('_', ' ')} · {timeAgo(checkIn.created_at)}</Text>)}
           <Text style={styles.sectionTitle}>Location sharing</Text>
-          <Text style={styles.note}>Your location stays on this device until you turn on live sharing.</Text>
+          <Text style={styles.note}>Location sharing starts automatically for the vehicle assigned to you. You can stop it any time.</Text>
           <PrimaryButton title={currentLocation ? 'Refresh current location' : 'Enable location access'} onPress={getCurrentLocation} />
           {currentLocation && (
             <Text style={styles.note}>
@@ -1449,6 +1482,7 @@ const styles = StyleSheet.create({
   headerTitle: {fontSize: 20, fontWeight: '700', color: '#FFFFFF', flex: 1},
   eyebrow: {fontSize: 11, letterSpacing: 1.5, color: '#2563EB', fontWeight: '700'},
   map: {height: 240, borderRadius: 14, borderWidth: 3, borderColor: '#93C5FD'},
+  mapActions: {flexDirection: 'row', gap: 8},
   vehicle: {flexDirection: 'row', alignItems: 'center', padding: 13, backgroundColor: '#ECFDF5', borderRadius: 12, gap: 12},
   vehicleIcon: {fontSize: 26},
   vehicleName: {fontWeight: '700', color: '#0F3D56'},
