@@ -745,6 +745,11 @@ function RoadSyncApp() {
     });
   }
 
+  function shortMapLabel(name: string) {
+    const trimmed = name.trim();
+    return trimmed.length > 14 ? `${trimmed.slice(0, 13)}…` : trimmed;
+  }
+
   async function startLocationSharing() {
     const vehicle = selectedTrip?.vehicles.find((item: any) => item.sharing_user_id === userId);
     if (!vehicle) {
@@ -1019,16 +1024,30 @@ function RoadSyncApp() {
               coordinate={{ latitude: selectedTrip.destination_lat, longitude: selectedTrip.destination_lng }}
               title={selectedTrip.destination_name}
               pinColor="#DD6B20"
-            />
-            {coordination?.meetup && <Marker coordinate={{ latitude: coordination.meetup.latitude, longitude: coordination.meetup.longitude }} title={coordination.meetup.name} description="Group meet-up point" pinColor="#7C3AED" />}
+            >
+              <View style={styles.mapMarkerLabel}>
+                <View style={[styles.mapMarkerDot, styles.destinationDot]} />
+                <Text style={styles.mapMarkerText}>{shortMapLabel(selectedTrip.destination_name)}</Text>
+              </View>
+            </Marker>
+            {coordination?.meetup && <Marker coordinate={{ latitude: coordination.meetup.latitude, longitude: coordination.meetup.longitude }} title={coordination.meetup.name} description="Group meet-up point">
+              <View style={styles.mapMarkerLabel}>
+                <View style={[styles.mapMarkerDot, styles.meetupDot]} />
+                <Text style={styles.mapMarkerText}>{shortMapLabel(coordination.meetup.name)}</Text>
+              </View>
+            </Marker>}
             {selectedTrip.vehicles.filter((vehicle: any) => vehicle.location).map((vehicle: any) => (
               <Marker
                 key={vehicle.vehicle_id}
                 coordinate={{ latitude: vehicle.location.latitude, longitude: vehicle.location.longitude }}
                 title={vehicle.name}
                 description="Latest shared location"
-                pinColor="#2F855A"
-              />
+              >
+                <View style={styles.mapMarkerLabel}>
+                  <View style={[styles.mapMarkerDot, styles.vehicleDot]} />
+                  <Text style={styles.mapMarkerText}>{shortMapLabel(vehicle.name)}</Text>
+                </View>
+              </Marker>
             ))}
           </MapView>
           <View style={styles.mapActions}>
@@ -1481,8 +1500,14 @@ const styles = StyleSheet.create({
   back: {fontSize: 17, color: '#FFFFFF'},
   headerTitle: {fontSize: 20, fontWeight: '700', color: '#FFFFFF', flex: 1},
   eyebrow: {fontSize: 11, letterSpacing: 1.5, color: '#2563EB', fontWeight: '700'},
-  map: {height: 240, borderRadius: 14, borderWidth: 3, borderColor: '#93C5FD'},
+  map: {height: 360, borderRadius: 14, borderWidth: 3, borderColor: '#93C5FD'},
   mapActions: {flexDirection: 'row', gap: 8},
+  mapMarkerLabel: {alignItems: 'center', gap: 2},
+  mapMarkerDot: {width: 17, height: 17, borderRadius: 9, borderWidth: 2, borderColor: '#FFFFFF'},
+  vehicleDot: {backgroundColor: '#16A34A'},
+  destinationDot: {backgroundColor: '#F97316'},
+  meetupDot: {backgroundColor: '#7C3AED'},
+  mapMarkerText: {backgroundColor: '#FFFFFF', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, color: '#0F172A', fontSize: 11, fontWeight: '700', shadowColor: '#0F172A', shadowOpacity: 0.15, shadowRadius: 3, elevation: 2},
   vehicle: {flexDirection: 'row', alignItems: 'center', padding: 13, backgroundColor: '#ECFDF5', borderRadius: 12, gap: 12},
   vehicleIcon: {fontSize: 26},
   vehicleName: {fontWeight: '700', color: '#0F3D56'},
